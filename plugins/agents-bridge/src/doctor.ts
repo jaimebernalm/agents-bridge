@@ -3,10 +3,10 @@ import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { ownedJson, peers, processStart, uuid } from './claude';
 import { version } from './version';
-import { readDesktopInfo } from './desktop';
+import { codexDelivery, readDesktopInfo } from './desktop';
 import { observeClaudeSettings, evaluateInbound, type InboundPolicy } from './permissions';
 import { observeProjectAuthorization } from './project-authorization';
-import { codexEntrypoint, pluginName, stateFolder } from './names';
+import { codexEntrypoint, pluginName, stateFolder, waitTool } from './names';
 import { ProjectNotReadable, projectDirectory, projectNotReadableRemedy } from './project';
 import { claudeCliSurface, claudeSurfaceSupported, surfaceLabel } from './surfaces';
 
@@ -70,6 +70,8 @@ export async function doctor(options: DoctorOptions) {
     try {
       native = await readDesktopInfo(join(options.codexHome, 'ipc', 'ipc.sock'), options.threadId);
       if (realpathSync(native.project) !== project) add('project_mismatch', 'blocked', 'Codex chat uses a different project.', 'Select the Codex chat whose native project matches this exact directory.');
+      else if (await codexDelivery(join(options.codexHome, 'ipc', 'ipc.sock')) === 'wait') add('codex_waits', 'ok', 'This Codex app cannot be handed a message from outside, so this chat receives the other chat’s messages only while it waits for them; project verified from the chat’s own record.',
+        `Call ${waitTool} after sending and after each message, until the collaboration ends.`);
       else add('desktop_contract', 'ok', 'Native Codex owner supports external input; stream version 11 and project verified.');
       if (native.runtime.mode === 'unknown') add('codex_permission_unknown', 'warning', 'Codex permission class is unknown.', 'Inspect the existing chat settings; do not infer a class from CLI defaults.');
     } catch (error) {

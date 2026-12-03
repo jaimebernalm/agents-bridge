@@ -1,6 +1,7 @@
 // Codex desktop IPC at $CODEX_HOME/ipc/ipc.sock. This interface is internal and unversioned, so an
 // app update can change it; delivery then fails as 'unknown' rather than silently doing the wrong thing.
-// Stream payloads are pinned to version 11 below for that reason.
+// Stream payloads are pinned to version 11 below for that reason. Codex apps from late 2026 on have no such
+// socket at all: the entry points at the end of this file then use codex-wait instead.
 import net from 'node:net';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,7 @@ import { checkSocket, uuid } from './claude';
 import { desktopInputs } from './desktop-input';
 import { codexIpcClient } from './names';
 import { projectDirectory } from './project';
+import { awaitThread, enqueueWait, ipcAvailable, readThread, waitInputs, waitPaths, watchThread } from './codex-wait';
 
 const packetSchema = z.object({
   type: z.string(), requestId: z.string().optional(), sourceClientId: z.string().optional(),
@@ -274,7 +276,16 @@ class DesktopConnection {
   }
 }
 
-export async function watchDesktop(path: string, threadId: string, onState: (state: Runtime) => void, onDisconnect: () => void, expectedProject?: string) {
+// Each entry point uses the app's IPC when it listens and the chat's own record and wait queue when it does not.
+export async function watchDesktop(path: string, threadId: string, onState: (state: Runtime) => void, onDisconnect: () => void, expectedProject?: string, stateDir?: string) {
+  if (!await ipcAvailable(path)) {
+    const paths = waitPaths(path, stateDir), expected = expectedProject && projectDirectory(expectedProject);
+    if (expected && realpathSync((await awaitThread(paths, threadId)).project) !== expected) {
+      throw new Error('Codex project mismatch; receiver was not registered');
+    }
+    const owner = Number(process.env.AGENTS_BRIDGE_OWNER_PID);
+    return watchThread(paths, threadId, onState, onDisconnect, Number.isInteger(owner) && owner > 0 ? owner : undefined);
+  }
   const connection = new DesktopConnection(path, threadId, onDisconnect);
   try {
     await connection.connect();
@@ -287,41 +298,45 @@ export async function watchDesktop(path: string, threadId: string, onState: (sta
   catch (error) { connection.close(); throw error; }
 }
 
-export async function deliverToDesktop(path: string, threadId: string, messageId: string, text: string) {
+/** 'push': the app starts a turn with each message. 'wait': the chat receives messages by calling the wait tool. */
+export async function codexDelivery(path: string) { return await ipcAvailable(path) ? 'push' as const : 'wait' as const; }
+
+export async function deliverToDesktop(path: string, threadId: string, messageId: string, text: string, stateDir?: string):
+  Promise<{ status: 'started' | 'steered' | 'queued'; turnId: string | null }> {
   uuid.parse(threadId);
   uuid.parse(messageId);
+  if (!await ipcAvailable(path)) return enqueueWait(waitPaths(path, stateDir), threadId, messageId, text);
   const connection = new DesktopConnection(path, threadId);
   try { await connection.connect(); return await connection.submit(text, messageId); }
   finally { connection.close(); }
 }
 
-export async function readDesktopRuntime(path: string, threadId: string) {
+export async function readDesktopRuntime(path: string, threadId: string, stateDir?: string): Promise<Runtime> {
+  if (!await ipcAvailable(path)) return readThread(waitPaths(path, stateDir), threadId).runtime;
   const connection = new DesktopConnection(path, threadId);
   try { await connection.connect(); return await connection.runtime(); }
   finally { connection.close(); }
 }
 
-export async function readDesktopInputs(path: string, threadId: string) {
+export async function readDesktopInputs(path: string, threadId: string, stateDir?: string) {
+  if (!await ipcAvailable(path)) return waitInputs(waitPaths(path, stateDir), threadId);
   const connection = new DesktopConnection(path, threadId);
   try { await connection.connect(); return await connection.inputs(); }
   finally { connection.close(); }
 }
 
-export async function readDesktopInputSnapshot(path:string,threadId:string){
-  const connection=new DesktopConnection(path,threadId);
-  try{await connection.connect();return await connection.inputSnapshot();}
-  finally{connection.close();}
-}
-
-export async function readDesktopProject(path: string, threadId: string) {
-  const connection = new DesktopConnection(path, threadId);
-  try { await connection.connect(); return await connection.project(); }
-  finally { connection.close(); }
-}
-
-export async function readDesktopInfo(path: string, threadId: string) {
+// recordWaitMs: how long to wait for Codex to write the record of a chat that has just started.
+export async function readDesktopInfo(path: string, threadId: string, stateDir?: string, recordWaitMs = 0) {
   uuid.parse(threadId);
+  if (!await ipcAvailable(path)) {
+    const thread = await awaitThread(waitPaths(path, stateDir), threadId, recordWaitMs);
+    return { project: thread.project, streamVersion: 11 as const, supportsUntrustedAppInput: true as const, runtime: thread.runtime };
+  }
   const connection = new DesktopConnection(path, threadId);
   try { await connection.connect(); return await connection.info(); }
   finally { connection.close(); }
+}
+
+export async function readDesktopProject(path: string, threadId: string, stateDir?: string) {
+  return (await readDesktopInfo(path, threadId, stateDir)).project;
 }

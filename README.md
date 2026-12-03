@@ -141,7 +141,11 @@ Closed the panel? Press that link again, or ask either chat to "open the bridge 
 It was probably opened before the plugin was installed. Open a new chat in that app, in the same folder. For Codex, quitting and reopening the app also works.
 
 **Codex never receives anything.**
-Check that both plugin hooks are trusted in Codex, then open a new Codex chat. For a full diagnosis, ask the Codex chat:
+Since late 2026 the Codex app no longer lets anything outside it start a turn in a chat, so from 1.0.8 a Codex chat receives the other chat's messages only while it listens for them, and it shows as working meanwhile. If you stopped the Codex chat, or it finished its turn, tell it:
+
+> Listen for Agents Bridge messages.
+
+[Update](#update) the plugin in both apps if either is older than 1.0.8. For a full diagnosis, ask the Codex chat:
 
 > Diagnose the bridge for this folder.
 
@@ -190,11 +194,11 @@ The two apps update the plugin separately. When one has an older version install
 
 ## Known limits
 
-- Delivery into Codex relies on Codex Desktop's internal app connection. A Codex update can break it. The bridge then refuses to deliver rather than guessing, and the panel tells you.
+- A Codex chat cannot be woken from outside. It receives messages while it listens (it calls the bridge's `wait_for_messages` tool and shows as working), so a Codex chat you stopped, or one that was never asked to collaborate, gets them only once you tell it to listen. Older Codex apps that still have their internal app connection receive messages on their own, as before.
 - macOS only, because Codex Desktop is required. Claude can be the Code tab of Claude Desktop or `claude` in a terminal; the Codex CLI is not supported yet.
 - A new Claude chat requested through the bridge always opens in Claude Desktop. Claude terminal chats take part only once you have started them yourself.
 - Without a screen (over SSH, for example) the panel can't open by itself; the chat gives you its link instead.
-- Last tested with Codex Desktop 26.930 and Claude Code 2.1.286 on macOS. Please [open an issue](https://github.com/jaimebernalm/agents-bridge/issues) with your versions if something breaks.
+- Last tested with Codex Desktop 26.1117 and Claude Code 2.1.334 on macOS. Please [open an issue](https://github.com/jaimebernalm/agents-bridge/issues) with your versions if something breaks.
 - The bridge does not lock files. When both agents edit, give them separate files or separate worktrees.
 
 ## Learn more

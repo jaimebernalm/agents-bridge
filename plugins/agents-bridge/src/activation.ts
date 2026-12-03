@@ -9,12 +9,13 @@ export type ActivationOptions = { threadId: string; project: string; configDir: 
 export async function activateReceiver(options: ActivationOptions) {
   const thread = uuid.parse(options.threadId);
   const project = projectDirectory(options.project);
-  const info = await readDesktopInfo(`${options.codexHome}/ipc/ipc.sock`, thread);
+  const info = await readDesktopInfo(`${options.codexHome}/ipc/ipc.sock`, thread, undefined, 6000);
   if (realpathSync(info.project) !== project) throw new Error('Project mismatch: select the existing Codex chat for this exact folder.');
   const previous = peers(options.configDir).filter(peer => peer.sessionId === thread);
   if (previous.length > 1 || previous.some(peer => peer.entrypoint !== codexEntrypoint)) throw new Error('Conflicting receiver registrations; no receiver was started.');
   const child = Bun.spawn([process.execPath, options.hookPath], {
-    env: { ...process.env, CODEX_HOME: options.codexHome, CLAUDE_CONFIG_DIR: options.configDir },
+    // The receiver ends with this process when the Codex app has no IPC to tell it the chat closed.
+    env: { ...process.env, CODEX_HOME: options.codexHome, CLAUDE_CONFIG_DIR: options.configDir, AGENTS_BRIDGE_OWNER_PID: String(process.pid) },
     stdin: 'pipe', stdout: 'ignore', stderr: 'pipe',
   });
   child.stdin.write(JSON.stringify({ session_id: thread, cwd: project, hook_event_name: 'SessionStart' }));

@@ -55,7 +55,7 @@ export async function ownCodexParticipant(options: ParticipantOptions, id: strin
   try { return await inspectParticipant(options, id, 'codex'); }
   catch (error) {
     let project: string | undefined;
-    try { project = (await readDesktopInfo(options.ipcPath, id)).project; } catch { /* Keep the original error. */ }
+    try { project = (await readDesktopInfo(options.ipcPath, id, options.stateDir)).project; } catch { /* Keep the original error. */ }
     if (project) projectDirectory(project);
     throw error;
   }
@@ -72,7 +72,7 @@ export async function inspectParticipant(options: ParticipantOptions, id: string
   } else {
     if (peer.entrypoint !== codexEntrypoint) throw new Error('Selected Codex conversation has no bridge receiver');
     if (!managedReceiver(options.stateDir,peer)) throw new Error('Codex receiver predates managed collaborations; reload the plugin receiver before preparing a run');
-    const native = await readDesktopInfo(options.ipcPath, id);
+    const native = await readDesktopInfo(options.ipcPath, id, options.stateDir);
     if (realpathSync(native.project) !== realpathSync(peer.cwd)) throw new Error('Native Codex project disagrees with receiver registry');
     const db = new Database(join(options.stateDir, `${id}.sqlite`), { readonly: true });
     try {

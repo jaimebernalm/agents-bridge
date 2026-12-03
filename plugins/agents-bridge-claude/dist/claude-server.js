@@ -6922,7 +6922,7 @@ var require_dist = __commonJS(function(exports, module) {
 
 // src/claude-server.ts
 import { homedir as homedir3 } from "os";
-import { join as join20 } from "path";
+import { join as join21 } from "path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -21563,6 +21563,7 @@ var tools = {
   ticket_outcome: "report_new_chat",
   panel_command: "apply_panel_action"
 };
+var waitTool = "wait_for_messages";
 var diagnoseTool = "diagnose";
 var questionTestTool = "test_question";
 function serverInstructions(appNote) {
@@ -22253,7 +22254,7 @@ async function authenticateClaudeCaller(options, trace = []) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.7",
+  version: "1.0.8",
   private: true,
   type: "module",
   scripts: {
@@ -22288,14 +22289,14 @@ var compatibleVersion = (other) => compatibleVersions(other, version2);
 
 // src/desktop-runtime.ts
 import { randomUUID as randomUUID12 } from "crypto";
-import { Database as Database8 } from "bun:sqlite";
-import { join as join19 } from "path";
+import { Database as Database9 } from "bun:sqlite";
+import { join as join20 } from "path";
 import { realpathSync as realpathSync11, watch } from "fs";
 
 // src/desktop-runs.ts
-import { Database as Database4 } from "bun:sqlite";
-import { chmodSync as chmodSync4, existsSync as existsSync4, lstatSync as lstatSync5, mkdirSync as mkdirSync4, statSync as statSync5 } from "fs";
-import { join as join8 } from "path";
+import { Database as Database5 } from "bun:sqlite";
+import { chmodSync as chmodSync4, existsSync as existsSync6, lstatSync as lstatSync6, mkdirSync as mkdirSync4, statSync as statSync5 } from "fs";
+import { join as join10 } from "path";
 import { createHash as createHash7, randomBytes, randomUUID as randomUUID6 } from "crypto";
 
 // src/routines.ts
@@ -22332,12 +22333,12 @@ function formatWork(work, text) {
 }
 
 // src/participants.ts
-import { Database as Database3 } from "bun:sqlite";
+import { Database as Database4 } from "bun:sqlite";
 import { realpathSync as realpathSync4 } from "fs";
-import { join as join6 } from "path";
+import { join as join8 } from "path";
 
 // src/desktop.ts
-import net2 from "net";
+import net3 from "net";
 import { once as once2 } from "events";
 import { randomUUID as randomUUID3 } from "crypto";
 
@@ -22405,6 +22406,288 @@ function desktopInputs(state) {
   return { latest: complete ? null : undefined, consumed: [...consumed.values()] };
 }
 
+// src/codex-wait.ts
+import { Database } from "bun:sqlite";
+import { closeSync as closeSync4, existsSync as existsSync3, fstatSync as fstatSync3, lstatSync as lstatSync3, openSync as openSync4, readSync as readSync2 } from "fs";
+import net2 from "net";
+import { dirname as dirname2, join as join4 } from "path";
+
+// src/codex-rollout.ts
+import { closeSync as closeSync3, existsSync as existsSync2, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync3, readSync } from "fs";
+import { join as join3 } from "path";
+var day = (time) => {
+  const d = new Date(time);
+  return [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")];
+};
+var head = (path, limit = 512 * 1024) => {
+  const fd = openSync3(path, "r");
+  try {
+    const buffer = Buffer.alloc(limit), read = readSync(fd, buffer, 0, limit, 0);
+    return buffer.subarray(0, read).toString("utf8");
+  } finally {
+    closeSync3(fd);
+  }
+};
+function findCodexRollout(codexHome, threadId, since, now = Date.now()) {
+  for (let time = since - 86400000;time <= now + 86400000; time += 86400000) {
+    const directory = join3(codexHome, "sessions", ...day(time));
+    if (!existsSync2(directory))
+      continue;
+    const file = readdirSync2(directory).find((name) => name.startsWith("rollout-") && name.endsWith(`-${threadId}.jsonl`));
+    if (file)
+      return join3(directory, file);
+  }
+  return null;
+}
+var chatRollouts = new Map;
+function findCodexChatRollout(codexHome, threadId, since, now = Date.now()) {
+  const key = codexHome + "\x00" + threadId, known = chatRollouts.get(key);
+  if (known && existsSync2(known))
+    return known;
+  let found = findCodexRollout(codexHome, threadId, since, now);
+  const root = join3(codexHome, "sessions"), numbered = (directory) => {
+    try {
+      return readdirSync2(directory).filter((name) => /^\d+$/.test(name)).sort().reverse();
+    } catch {
+      return [];
+    }
+  };
+  search:
+    if (!found)
+      for (const year of numbered(root))
+        for (const month of numbered(join3(root, year)))
+          for (const date of numbered(join3(root, year, month))) {
+            const directory = join3(root, year, month, date);
+            let file;
+            try {
+              file = readdirSync2(directory).find((name) => name.startsWith("rollout-") && name.endsWith(`-${threadId}.jsonl`));
+            } catch {
+              continue;
+            }
+            if (file) {
+              found = join3(directory, file);
+              break search;
+            }
+          }
+  if (found)
+    chatRollouts.set(key, found);
+  return found;
+}
+function codexThreadTitle(codexHome, threadId) {
+  let text;
+  try {
+    text = readFileSync3(join3(codexHome, "session_index.jsonl"), "utf8");
+  } catch {
+    return null;
+  }
+  let title = null;
+  for (const line of text.split(`
+`)) {
+    if (!line.includes(threadId))
+      continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry.id === threadId && typeof entry.thread_name === "string" && entry.thread_name.trim())
+        title = entry.thread_name.trim();
+    } catch {}
+  }
+  return title;
+}
+function codexRolloutReceipt(codexHome, threadId, correlationId, since) {
+  const path = findCodexRollout(codexHome, threadId, since);
+  if (!path)
+    return null;
+  let meta, firstTrigger, parent = null;
+  const messages = [];
+  for (const line of head(path).split(`
+`)) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const payload = entry.payload ?? {};
+    if (entry.type === "session_meta" && !meta)
+      meta = payload;
+    else if (payload.type === "task_started" && firstTrigger === undefined) {
+      firstTrigger = payload.turn_attribution?.turn_trigger;
+      parent = payload.turn_attribution?.parent_turn_id ?? null;
+    } else if (payload.type === "item_completed" && payload.item?.type === "UserMessage")
+      messages.push((payload.item.content ?? []).filter((c) => c?.type === "text").map((c) => String(c.text)).join(""));
+    if (messages.length)
+      break;
+  }
+  const marker = `AGENTS-BRIDGE-CORR-${correlationId}`, first = messages[0];
+  if (!meta || meta.id !== threadId || !meta.cwd || !first)
+    return null;
+  if (firstTrigger !== "composer" || parent !== null)
+    return null;
+  if (first !== marker && !first.startsWith(marker + `
+`))
+    return null;
+  const at = Date.parse(meta.timestamp ?? "");
+  if (!Number.isFinite(at))
+    return null;
+  return { correlationId, sessionId: threadId, cwd: meta.cwd, priorUserTurns: 0, at };
+}
+
+// src/codex-wait.ts
+function waitPaths(ipcPath, stateDir) {
+  const codexHome = dirname2(dirname2(ipcPath));
+  return { codexHome, stateDir: stateDir ?? join4(codexHome, "plugin-state", stateFolder) };
+}
+async function ipcAvailable(path) {
+  try {
+    lstatSync3(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR"))
+      return false;
+    return true;
+  }
+  return new Promise((resolve) => {
+    const socket = net2.createConnection(path);
+    const done = (value) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(true), 2000);
+    socket.once("connect", () => done(true));
+    socket.once("error", (error) => done(!(("code" in error) && (error.code === "ECONNREFUSED" || error.code === "ENOENT"))));
+  });
+}
+function open2(stateDir, threadId) {
+  const path = join4(stateDir, `${uuid3.parse(threadId)}.sqlite`);
+  if (!existsSync3(path))
+    throw new Error("This Codex chat has no bridge state yet; it must call a bridge tool first");
+  const db = new Database(path, { strict: true });
+  db.exec(`PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS wait_queue (
+      input_id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at INTEGER NOT NULL, claimed_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS wait_listener (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, since INTEGER NOT NULL
+    );`);
+  return db;
+}
+function use(stateDir, threadId, run) {
+  const db = open2(stateDir, threadId);
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+}
+function enqueueWait(paths, threadId, inputId, text) {
+  uuid3.parse(inputId);
+  use(paths.stateDir, threadId, (db) => db.run("INSERT OR IGNORE INTO wait_queue VALUES (?,?,?,NULL)", [inputId, text, Date.now()]));
+  return { status: "queued", turnId: null };
+}
+function pendingWait(paths, threadId) {
+  try {
+    return use(paths.stateDir, threadId, (db) => db.query("SELECT count(*) n FROM wait_queue WHERE claimed_at IS NULL").get().n);
+  } catch {
+    return 0;
+  }
+}
+function listening(paths, threadId) {
+  try {
+    const row = use(paths.stateDir, threadId, (db) => db.query("SELECT pid FROM wait_listener WHERE singleton=1").get());
+    if (!row)
+      return false;
+    process.kill(row.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+var slice = (path, from, length) => {
+  const fd = openSync4(path, "r");
+  try {
+    const size = fstatSync3(fd).size, start = from < 0 ? Math.max(0, size + from) : Math.min(from, size);
+    const buffer = Buffer.alloc(Math.min(length, size - start));
+    return { text: buffer.subarray(0, readSync2(fd, buffer, 0, buffer.length, start)).toString("utf8"), whole: start === 0 && buffer.length === size };
+  } finally {
+    closeSync4(fd);
+  }
+};
+var entries = (text) => text.split(`
+`).flatMap((line) => {
+  try {
+    return [JSON.parse(line)];
+  } catch {
+    return [];
+  }
+});
+function mode(context) {
+  if (!context || typeof context.approval_policy === "undefined")
+    return "unknown";
+  if (context.approval_policy !== "never")
+    return "prompting";
+  const sandbox = context.sandbox_policy?.type, profile = context.permission_profile;
+  if (sandbox === "danger-full-access" || profile?.type === "disabled" || profile?.file_system?.type === "unrestricted")
+    return "bypass";
+  return sandbox || profile ? "prompting" : "unknown";
+}
+var remembered = new Map;
+function record3(codexHome, threadId) {
+  const path = findCodexChatRollout(codexHome, uuid3.parse(threadId), Date.now());
+  if (!path)
+    return null;
+  const known = remembered.get(path);
+  let status, context, lastUserAt = null, whole = false;
+  for (const length of known?.context ? [1 << 20] : [1 << 20, 1 << 26]) {
+    const tail = slice(path, -length, length);
+    whole = tail.whole;
+    for (const entry of entries(tail.text).toReversed()) {
+      const kind = entry.payload?.type;
+      if (status === undefined && kind === "task_started")
+        status = "busy";
+      else if (status === undefined && (kind === "task_complete" || kind === "turn_aborted"))
+        status = "idle";
+      if (!context && entry.type === "turn_context")
+        context = entry.payload;
+      if (lastUserAt === null && kind === "item_completed" && entry.payload?.item?.type === "UserMessage")
+        lastUserAt = Date.parse(entry.timestamp ?? "") || null;
+      if (status !== undefined && context && lastUserAt !== null)
+        break;
+    }
+    if (status !== undefined && context || whole)
+      break;
+  }
+  status ??= known?.status;
+  context ??= known?.context;
+  remembered.set(path, { status, context });
+  let project = context?.cwd;
+  if (typeof project !== "string") {
+    const meta = entries(slice(path, 0, 1 << 19).text).find((entry) => entry.type === "session_meta")?.payload;
+    if (meta?.id !== threadId)
+      return null;
+    project = meta.cwd;
+  }
+  if (typeof project !== "string" || !project)
+    return null;
+  return { project, status: status ?? "unknown", mode: mode(context), lastUserAt };
+}
+function readThread(paths, threadId) {
+  const found = record3(paths.codexHome, threadId);
+  if (!found)
+    throw new Error("Codex has no record of this chat yet");
+  return { project: found.project, runtime: { status: listening(paths, threadId) ? "idle" : found.status, mode: found.mode } };
+}
+async function awaitThread(paths, threadId, timeoutMs = 6000) {
+  for (const deadline = Date.now() + timeoutMs;; ) {
+    try {
+      return readThread(paths, threadId);
+    } catch (error) {
+      if (Date.now() >= deadline)
+        throw error;
+    }
+    await Bun.sleep(150);
+  }
+}
+
 // src/desktop.ts
 var packetSchema = object2({
   type: string2(),
@@ -22466,7 +22749,7 @@ class DesktopConnection {
   constructor(path, threadId, onDisconnect) {
     this.threadId = threadId;
     checkSocket(path);
-    this.socket = net2.createConnection(path);
+    this.socket = net3.createConnection(path);
     this.socket.on("data", (chunk) => this.read(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
     this.socket.on("error", (error) => this.fail(error));
     this.socket.on("close", () => {
@@ -22735,9 +23018,14 @@ class DesktopConnection {
     setTimeout(() => this.socket.destroy(), 250).unref();
   }
 }
-async function deliverToDesktop(path, threadId, messageId, text) {
+async function codexDelivery(path) {
+  return await ipcAvailable(path) ? "push" : "wait";
+}
+async function deliverToDesktop(path, threadId, messageId, text, stateDir) {
   uuid3.parse(threadId);
   uuid3.parse(messageId);
+  if (!await ipcAvailable(path))
+    return enqueueWait(waitPaths(path, stateDir), threadId, messageId, text);
   const connection = new DesktopConnection(path, threadId);
   try {
     await connection.connect();
@@ -22746,8 +23034,12 @@ async function deliverToDesktop(path, threadId, messageId, text) {
     connection.close();
   }
 }
-async function readDesktopInfo(path, threadId) {
+async function readDesktopInfo(path, threadId, stateDir, recordWaitMs = 0) {
   uuid3.parse(threadId);
+  if (!await ipcAvailable(path)) {
+    const thread = await awaitThread(waitPaths(path, stateDir), threadId, recordWaitMs);
+    return { project: thread.project, streamVersion: 11, supportsUntrustedAppInput: true, runtime: thread.runtime };
+  }
   const connection = new DesktopConnection(path, threadId);
   try {
     await connection.connect();
@@ -22758,12 +23050,12 @@ async function readDesktopInfo(path, threadId) {
 }
 
 // src/doctor.ts
-import { existsSync as existsSync3, realpathSync as realpathSync3 } from "fs";
-import { join as join5 } from "path";
-import { Database as Database2 } from "bun:sqlite";
+import { existsSync as existsSync5, realpathSync as realpathSync3 } from "fs";
+import { join as join7 } from "path";
+import { Database as Database3 } from "bun:sqlite";
 
 // src/permissions.ts
-import { join as join3 } from "path";
+import { join as join5 } from "path";
 function evaluateInbound(policy, receiver, sender) {
   if (policy === "accept" || policy === "hold" || policy === "refuse")
     return policy;
@@ -22773,9 +23065,9 @@ function evaluateInbound(policy, receiver, sender) {
 }
 function observeClaudeSettings(configDir, project) {
   return [
-    { scope: "user", path: join3(configDir, "settings.json") },
-    { scope: "project", path: join3(project, ".claude", "settings.json") },
-    { scope: "local", path: join3(project, ".claude", "settings.local.json") }
+    { scope: "user", path: join5(configDir, "settings.json") },
+    { scope: "project", path: join5(project, ".claude", "settings.json") },
+    { scope: "local", path: join5(project, ".claude", "settings.local.json") }
   ].map(({ scope, path }) => {
     try {
       const raw = ownedJson(path, 1024 * 1024);
@@ -22799,9 +23091,9 @@ function observeClaudeSettings(configDir, project) {
 }
 
 // src/project-authorization.ts
-import { Database } from "bun:sqlite";
-import { chmodSync as chmodSync2, existsSync as existsSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync3, realpathSync as realpathSync2, statSync as statSync3 } from "fs";
-import { join as join4 } from "path";
+import { Database as Database2 } from "bun:sqlite";
+import { chmodSync as chmodSync2, existsSync as existsSync4, lstatSync as lstatSync4, mkdirSync as mkdirSync3, realpathSync as realpathSync2, statSync as statSync3 } from "fs";
+import { join as join6 } from "path";
 var authorizationIdentitySchema = object2({ ownerThread: string2().uuid(), project: string2().min(1).max(4096) }).strict();
 var authorizationChangeSchema = authorizationIdentitySchema.extend({ actionId: string2().uuid(), enabled: boolean2(), expectedRevision: number2().int().min(0), confirmed: literal(true) }).strict();
 function folder2(path) {
@@ -22815,14 +23107,14 @@ function observedStatus(path, r) {
   return { project: f.project, enabled: valid && r.enabled === 1, revision: r?.revision ?? 0, updatedAt: r?.updated_at ?? null, actor: r?.actor ?? null, folderChanged: !!r && !valid, scope: "managed_same_directory" };
 }
 function observeProjectAuthorization(stateDir, path) {
-  const file = join4(stateDir, "project-authorizations.sqlite");
-  if (!existsSync2(file))
+  const file = join6(stateDir, "project-authorizations.sqlite");
+  if (!existsSync4(file))
     return observedStatus(path, null);
   privateDirectory(stateDir);
-  const s = lstatSync3(file);
+  const s = lstatSync4(file);
   if (!s.isFile() || s.isSymbolicLink() || s.uid !== process.getuid?.() || s.mode & 63)
     throw new Error("Project authorization state must be a private owned file");
-  const db = new Database(file, { readonly: true });
+  const db = new Database2(file, { readonly: true });
   try {
     return observedStatus(path, db.query("SELECT * FROM project_authorizations WHERE project=?").get(folder2(path).project));
   } finally {
@@ -22837,13 +23129,13 @@ class ProjectAuthorizations {
     this.now = now;
     mkdirSync3(stateDir, { recursive: true, mode: 448 });
     privateDirectory(stateDir);
-    const path = join4(stateDir, "project-authorizations.sqlite");
-    if (existsSync2(path)) {
-      const s = lstatSync3(path);
+    const path = join6(stateDir, "project-authorizations.sqlite");
+    if (existsSync4(path)) {
+      const s = lstatSync4(path);
       if (!s.isFile() || s.isSymbolicLink() || s.uid !== process.getuid?.() || s.mode & 63)
         throw new Error("Project authorization state must be a private owned file");
     }
-    this.db = new Database(path, { create: true, strict: true });
+    this.db = new Database2(path, { create: true, strict: true });
     chmodSync2(path, 384);
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS project_authorizations(project TEXT PRIMARY KEY,device TEXT NOT NULL,inode TEXT NOT NULL,enabled INTEGER NOT NULL,revision INTEGER NOT NULL,updated_at INTEGER NOT NULL,actor TEXT NOT NULL);
@@ -22910,11 +23202,11 @@ async function doctor(options) {
   if (!["darwin", "linux"].includes(process.platform))
     add("platform", "blocked", "This fork requires POSIX Unix sockets.", "Use macOS or Linux; Windows transport is not implemented.");
   try {
-    const manifest = ownedJson(join5(options.pluginRoot, ".codex-plugin", "plugin.json"), 65536);
+    const manifest = ownedJson(join7(options.pluginRoot, ".codex-plugin", "plugin.json"), 65536);
     if (manifest.name !== pluginName || manifest.version !== version2)
       throw new Error("Manifest mismatch");
     for (const file of ["dist/server.js", "dist/hook.js", "dist/cli.js", "panel-dist/index.html", "scripts/run-bun.sh", "skills/bridge-collaboration/SKILL.md", "skills/bridge-collaboration/references/tools.md"]) {
-      if (!existsSync3(join5(options.pluginRoot, file)))
+      if (!existsSync5(join7(options.pluginRoot, file)))
         throw new Error(`Missing ${file}`);
     }
     add("distribution", "ok", `${pluginName} ${manifest.version}.`);
@@ -22937,7 +23229,7 @@ async function doctor(options) {
   const surfaces = candidates.filter((peer) => peer.entrypoint !== codexEntrypoint).map((peer) => {
     let version;
     try {
-      version = ownedJson(join5(options.configDir, "sessions", `${peer.pid}.json`), 262144).version;
+      version = ownedJson(join7(options.configDir, "sessions", `${peer.pid}.json`), 262144).version;
     } catch {}
     return {
       sessionId: peer.sessionId,
@@ -22962,9 +23254,11 @@ async function doctor(options) {
     add("needs_selection", "blocked", "No valid Codex chat identity was supplied.", "Run from the Desktop chat (CODEX_THREAD_ID), use --thread UUID, or invoke the MCP doctor tool.");
   else {
     try {
-      native = await readDesktopInfo(join5(options.codexHome, "ipc", "ipc.sock"), options.threadId);
+      native = await readDesktopInfo(join7(options.codexHome, "ipc", "ipc.sock"), options.threadId);
       if (realpathSync3(native.project) !== project)
         add("project_mismatch", "blocked", "Codex chat uses a different project.", "Select the Codex chat whose native project matches this exact directory.");
+      else if (await codexDelivery(join7(options.codexHome, "ipc", "ipc.sock")) === "wait")
+        add("codex_waits", "ok", "This Codex app cannot be handed a message from outside, so this chat receives the other chat\u2019s messages only while it waits for them; project verified from the chat\u2019s own record.", `Call ${waitTool} after sending and after each message, until the collaboration ends.`);
       else
         add("desktop_contract", "ok", "Native Codex owner supports external input; stream version 11 and project verified.");
       if (native.runtime.mode === "unknown")
@@ -22984,7 +23278,7 @@ async function doctor(options) {
   else {
     let db;
     try {
-      db = new Database2(join5(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.sqlite`), { readonly: true });
+      db = new Database3(join7(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.sqlite`), { readonly: true });
       const owner = db.query("SELECT pid,proc_start FROM receiver WHERE singleton=1").get();
       if (owner?.pid !== receivers[0].pid || owner.proc_start !== receivers[0].procStart)
         throw new Error("Receiver state does not match registry");
@@ -23004,13 +23298,13 @@ async function doctor(options) {
       db?.close();
     }
   }
-  if (options.threadId && existsSync3(join5(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.activation-lock`))) {
+  if (options.threadId && existsSync5(join7(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.activation-lock`))) {
     add("activation_lock", "warning", "An activation lock exists.", "Wait for activation to finish. If its owner has stopped, inspect and remove the stale lock before retrying.");
   }
   const settings = observeClaudeSettings(options.configDir, project);
   let projectAuthorization = null;
   try {
-    projectAuthorization = observeProjectAuthorization(join5(options.codexHome, "plugin-state", stateFolder), project);
+    projectAuthorization = observeProjectAuthorization(join7(options.codexHome, "plugin-state", stateFolder), project);
     if (projectAuthorization.enabled)
       add("project_reception", "ok", receiverPolicy === "default" && projectAuthorizationSupported ? "Remembered reception is enabled for future, valid, correlated replies from the verified Claude participant in a managed run in this exact folder. Ordinary messages are not covered." : "Project reception is remembered, but an explicit chat policy or an older receiver takes precedence.");
     else if (projectAuthorization.folderChanged)
@@ -23059,7 +23353,7 @@ function managedReceiver(stateDir, peer, capability = "managed_runs_v1") {
     return null;
   let db;
   try {
-    db = new Database3(join6(stateDir, `${peer.sessionId}.sqlite`), { readonly: true });
+    db = new Database4(join8(stateDir, `${peer.sessionId}.sqlite`), { readonly: true });
     return !!db.query("SELECT 1 FROM receiver_capabilities c JOIN receiver r ON r.pid=c.pid AND r.proc_start=c.proc_start WHERE c.capability=? AND c.pid=? AND c.proc_start=?").get(capability, peer.pid, peer.procStart ?? null);
   } catch {
     return false;
@@ -23075,7 +23369,7 @@ async function discoverParticipants(configDir, stateDir) {
         continue;
       let version;
       try {
-        version = ownedJson(join6(configDir, "sessions", `${peer.pid}.json`), 262144).version;
+        version = ownedJson(join8(configDir, "sessions", `${peer.pid}.json`), 262144).version;
       } catch {}
       result.push({
         sessionId: peer.sessionId,
@@ -23104,7 +23398,7 @@ async function inspectParticipant(options, id, provider) {
   if (provider === "claude") {
     if (!claudeSurfaceSupported(peer))
       throw new Error("Select a Claude Desktop Code conversation or an interactive Claude Code terminal; VS Code, print mode and SDK sessions are not substituted");
-    const record = ownedJson(join6(options.configDir, "sessions", `${peer.pid}.json`), 262144);
+    const record = ownedJson(join8(options.configDir, "sessions", `${peer.pid}.json`), 262144);
     version = typeof record.version === "string" ? record.version : null;
     if (!claudeVersionSupported(version))
       throw new Error(`Selected ${surfaceLabel(peer.entrypoint)} engine is unsupported or unknown`);
@@ -23113,10 +23407,10 @@ async function inspectParticipant(options, id, provider) {
       throw new Error("Selected Codex conversation has no bridge receiver");
     if (!managedReceiver(options.stateDir, peer))
       throw new Error("Codex receiver predates managed collaborations; reload the plugin receiver before preparing a run");
-    const native = await readDesktopInfo(options.ipcPath, id);
+    const native = await readDesktopInfo(options.ipcPath, id, options.stateDir);
     if (realpathSync4(native.project) !== realpathSync4(peer.cwd))
       throw new Error("Native Codex project disagrees with receiver registry");
-    const db = new Database3(join6(options.stateDir, `${id}.sqlite`), { readonly: true });
+    const db = new Database4(join8(options.stateDir, `${id}.sqlite`), { readonly: true });
     try {
       const owner = db.query("SELECT pid,proc_start FROM receiver WHERE singleton=1").get();
       if (owner?.pid !== peer.pid || owner.proc_start !== peer.procStart)
@@ -23402,15 +23696,15 @@ import { createHash as createHash6, randomUUID as randomUUID5 } from "crypto";
 // src/implementation.ts
 import { createHash as createHash5 } from "crypto";
 import {
-  lstatSync as lstatSync4,
-  readFileSync as readFileSync3,
+  lstatSync as lstatSync5,
+  readFileSync as readFileSync4,
   realpathSync as realpathSync5,
   statSync as statSync4,
   mkdtempSync,
   rmSync,
   chmodSync as chmodSync3
 } from "fs";
-import { join as join7, sep } from "path";
+import { join as join9, sep } from "path";
 var hash3 = (value) => createHash5("sha256").update(JSON.stringify(value)).digest("hex");
 function safePath(path) {
   return !!path && !path.startsWith("/") && !path.includes("\\") && !path.includes("\x00") && !path.split("/").some((p) => p === ".." || p === "." || p.toLowerCase() === ".git" || p === "");
@@ -23437,7 +23731,7 @@ async function normalizeImplementation(raw, participants) {
   for (const provider of ["codex", "claude"]) {
     const participant = participants.find((p) => p.provider === provider);
     const requested = input.workspaces[provider];
-    if (lstatSync4(requested.root).isSymbolicLink())
+    if (lstatSync5(requested.root).isSymbolicLink())
       throw new Error("Workspace root cannot be a symlink");
     const identity = await inspectProject(requested.root);
     if (identity.kind !== "git" || identity.directory !== identity.worktree || !identity.head || !identity.commonGitDir)
@@ -23490,12 +23784,12 @@ async function checkedGit(root, args, env, input) {
 function regular(root, path) {
   if (!safePath(path))
     throw new Error("Unsafe changed path");
-  const target = join7(root, path);
+  const target = join9(root, path);
   let current = root;
   for (const component of path.split("/")) {
-    current = join7(current, component);
+    current = join9(current, component);
     try {
-      if (lstatSync4(current).isSymbolicLink())
+      if (lstatSync5(current).isSymbolicLink())
         throw new Error("Symlink changes/parents are not supported");
     } catch (error) {
       if (error.code === "ENOENT")
@@ -23503,14 +23797,14 @@ function regular(root, path) {
       throw error;
     }
   }
-  const s = lstatSync4(target);
+  const s = lstatSync5(target);
   if (!s.isFile() || s.size > 4 * 1024 * 1024)
     throw new Error("Only regular files up to 4 MiB can be captured");
   if (!realpathSync5(target).startsWith(root + sep))
     throw new Error("Changed file escaped workspace");
   return {
     path,
-    hash: createHash5("sha256").update(readFileSync3(target)).digest("hex"),
+    hash: createHash5("sha256").update(readFileSync4(target)).digest("hex"),
     mode: s.mode & 511
   };
 }
@@ -23610,9 +23904,9 @@ async function captureImplementation(plan, contextVersion) {
   return { ...value, contentHash: hash3(value) };
 }
 async function previewIntegration(plan, candidate, stateDir) {
-  const temp = mkdtempSync(join7(stateDir, "integration-"));
+  const temp = mkdtempSync(join9(stateDir, "integration-"));
   chmodSync3(temp, 448);
-  const env = { GIT_INDEX_FILE: join7(temp, "index") };
+  const env = { GIT_INDEX_FILE: join9(temp, "index") };
   const root = plan.workspaces[0].root;
   try {
     await checkedGit(root, ["read-tree", plan.baseCommit], env);
@@ -23894,13 +24188,13 @@ class DesktopRunStore {
     this.now = now;
     mkdirSync4(stateDir, { recursive: true, mode: 448 });
     privateDirectory(stateDir);
-    const path = join8(stateDir, "collaborations.sqlite");
-    if (existsSync4(path)) {
-      const st = lstatSync5(path);
+    const path = join10(stateDir, "collaborations.sqlite");
+    if (existsSync6(path)) {
+      const st = lstatSync6(path);
       if (!st.isFile() || st.isSymbolicLink() || st.uid !== process.getuid?.() || st.mode & 63)
         throw new Error("Desktop state must be a private owned file");
     }
-    this.db = new Database4(path, { create: true, strict: true });
+    this.db = new Database5(path, { create: true, strict: true });
     chmodSync4(path, 384);
     this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;");
     this.db.transaction(() => this.db.exec(`
@@ -24686,129 +24980,9 @@ The human revoked the panel edit authorization for this collaboration (local pan
   }
 }
 
-// src/codex-rollout.ts
-import { closeSync as closeSync3, existsSync as existsSync5, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync4, readSync } from "fs";
-import { join as join9 } from "path";
-var day = (time) => {
-  const d = new Date(time);
-  return [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")];
-};
-var head = (path, limit = 512 * 1024) => {
-  const fd = openSync3(path, "r");
-  try {
-    const buffer = Buffer.alloc(limit), read = readSync(fd, buffer, 0, limit, 0);
-    return buffer.subarray(0, read).toString("utf8");
-  } finally {
-    closeSync3(fd);
-  }
-};
-function findCodexRollout(codexHome, threadId, since, now = Date.now()) {
-  for (let time = since - 86400000;time <= now + 86400000; time += 86400000) {
-    const directory = join9(codexHome, "sessions", ...day(time));
-    if (!existsSync5(directory))
-      continue;
-    const file = readdirSync2(directory).find((name) => name.startsWith("rollout-") && name.endsWith(`-${threadId}.jsonl`));
-    if (file)
-      return join9(directory, file);
-  }
-  return null;
-}
-var chatRollouts = new Map;
-function findCodexChatRollout(codexHome, threadId, since, now = Date.now()) {
-  const key = codexHome + "\x00" + threadId, known = chatRollouts.get(key);
-  if (known && existsSync5(known))
-    return known;
-  let found = findCodexRollout(codexHome, threadId, since, now);
-  const root = join9(codexHome, "sessions"), numbered = (directory) => {
-    try {
-      return readdirSync2(directory).filter((name) => /^\d+$/.test(name)).sort().reverse();
-    } catch {
-      return [];
-    }
-  };
-  search:
-    if (!found)
-      for (const year of numbered(root))
-        for (const month of numbered(join9(root, year)))
-          for (const date of numbered(join9(root, year, month))) {
-            const directory = join9(root, year, month, date);
-            let file;
-            try {
-              file = readdirSync2(directory).find((name) => name.startsWith("rollout-") && name.endsWith(`-${threadId}.jsonl`));
-            } catch {
-              continue;
-            }
-            if (file) {
-              found = join9(directory, file);
-              break search;
-            }
-          }
-  if (found)
-    chatRollouts.set(key, found);
-  return found;
-}
-function codexThreadTitle(codexHome, threadId) {
-  let text;
-  try {
-    text = readFileSync4(join9(codexHome, "session_index.jsonl"), "utf8");
-  } catch {
-    return null;
-  }
-  let title = null;
-  for (const line of text.split(`
-`)) {
-    if (!line.includes(threadId))
-      continue;
-    try {
-      const entry = JSON.parse(line);
-      if (entry.id === threadId && typeof entry.thread_name === "string" && entry.thread_name.trim())
-        title = entry.thread_name.trim();
-    } catch {}
-  }
-  return title;
-}
-function codexRolloutReceipt(codexHome, threadId, correlationId, since) {
-  const path = findCodexRollout(codexHome, threadId, since);
-  if (!path)
-    return null;
-  let meta, firstTrigger, parent = null;
-  const messages = [];
-  for (const line of head(path).split(`
-`)) {
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const payload = entry.payload ?? {};
-    if (entry.type === "session_meta" && !meta)
-      meta = payload;
-    else if (payload.type === "task_started" && firstTrigger === undefined) {
-      firstTrigger = payload.turn_attribution?.turn_trigger;
-      parent = payload.turn_attribution?.parent_turn_id ?? null;
-    } else if (payload.type === "item_completed" && payload.item?.type === "UserMessage")
-      messages.push((payload.item.content ?? []).filter((c) => c?.type === "text").map((c) => String(c.text)).join(""));
-    if (messages.length)
-      break;
-  }
-  const marker = `AGENTS-BRIDGE-CORR-${correlationId}`, first = messages[0];
-  if (!meta || meta.id !== threadId || !meta.cwd || !first)
-    return null;
-  if (firstTrigger !== "composer" || parent !== null)
-    return null;
-  if (first !== marker && !first.startsWith(marker + `
-`))
-    return null;
-  const at = Date.parse(meta.timestamp ?? "");
-  if (!Number.isFinite(at))
-    return null;
-  return { correlationId, sessionId: threadId, cwd: meta.cwd, priorUserTurns: 0, at };
-}
-
 // src/preflight.ts
-import { Database as Database5 } from "bun:sqlite";
-import { join as join10 } from "path";
+import { Database as Database6 } from "bun:sqlite";
+import { join as join11 } from "path";
 async function receptionPreflight(options, owner, peerId, participants) {
   const [codex, claude] = participants ?? await Promise.all([
     inspectParticipant(options, owner, "codex"),
@@ -24816,7 +24990,7 @@ async function receptionPreflight(options, owner, peerId, participants) {
   ]);
   if (!codex || !claude || codex.sessionId !== owner || claude.sessionId !== peerId)
     throw new Error("Wrong preflight participants");
-  const db = new Database5(join10(options.stateDir, owner + ".sqlite"), { readonly: true });
+  const db = new Database6(join11(options.stateDir, owner + ".sqlite"), { readonly: true });
   let policy = "unknown", supported = false;
   try {
     const stored = db.query("SELECT policy FROM inbound_policy WHERE singleton=1").get()?.policy;
@@ -24951,12 +25125,12 @@ function panelLink(url, target = {}) {
 }
 
 // src/panel-preferences.ts
-import { join as join11 } from "path";
+import { join as join12 } from "path";
 import { mkdirSync as mkdirSync5, writeFileSync as writeFileSync2, renameSync as renameSync3 } from "fs";
 import { randomUUID as randomUUID7 } from "crypto";
 var panelPreferencesSchema = object2({ language: _enum(["en", "es"]), theme: _enum(["light", "dark"]) }).strict();
 var defaults = { language: "en", theme: "light" };
-var file = (stateDir) => join11(stateDir, "panel-preferences.json");
+var file = (stateDir) => join12(stateDir, "panel-preferences.json");
 function readPanelPreferences(stateDir) {
   try {
     const saved = panelPreferencesSchema.partial().safeParse(ownedJson(file(stateDir), 4096));
@@ -24975,7 +25149,7 @@ function savePanelPreferences(stateDir, change) {
   return next;
 }
 var placeSchema = object2({ x: number2().int(), y: number2().int(), w: number2().int().min(200).max(20000), h: number2().int().min(200).max(20000) }).strict();
-var placeFile = (stateDir) => join11(stateDir, "panel-window.json");
+var placeFile = (stateDir) => join12(stateDir, "panel-window.json");
 function readPanelPlace(stateDir) {
   try {
     const saved = placeSchema.safeParse(ownedJson(placeFile(stateDir), 1024));
@@ -25006,15 +25180,15 @@ function withPanelPreferences(html, p) {
 import { realpathSync as realpathSync8 } from "fs";
 
 // src/creation-tickets.ts
-import { Database as Database6 } from "bun:sqlite";
+import { Database as Database7 } from "bun:sqlite";
 import { createHash as createHash8, randomUUID as randomUUID8 } from "crypto";
-import { chmodSync as chmodSync5, existsSync as existsSync6, lstatSync as lstatSync6, mkdirSync as mkdirSync6, realpathSync as realpathSync6, statSync as statSync6 } from "fs";
-import { join as join12, sep as sep2 } from "path";
+import { chmodSync as chmodSync5, existsSync as existsSync7, lstatSync as lstatSync7, mkdirSync as mkdirSync6, realpathSync as realpathSync6, statSync as statSync6 } from "fs";
+import { join as join13, sep as sep2 } from "path";
 var provider = _enum(["codex", "claude"]);
 var principalSchema3 = object2({ provider, sessionId: uuid3 }).strict();
 var panelSchema = object2({ kind: _enum(["panel_session", "person_answer"]), id: string2().min(16).max(128), scope: object2({ project: string2() }).strict().optional() }).strict();
 var adapter = _enum(["manual", "assisted_ui", "native_tool_relay"]);
-var mode = _enum(["local", "worktree"]);
+var mode2 = _enum(["local", "worktree"]);
 var ticketInputSchema = object2({
   requestId: uuid3,
   targetProvider: provider,
@@ -25022,7 +25196,7 @@ var ticketInputSchema = object2({
   branch: string2().max(255).nullable().default(null),
   head: string2().regex(/^[0-9a-f]{40}$/).nullable().default(null),
   model: string2().max(100).nullable().default(null),
-  mode,
+  mode: mode2,
   adapter,
   ttlSeconds: number2().int().min(60).max(3600).default(600)
 }).strict();
@@ -25031,7 +25205,7 @@ var grantInputSchema = object2({
   project: string2().min(1).max(4096),
   targetProvider: provider,
   adapter,
-  mode,
+  mode: mode2,
   actions: array(_enum(["create", "bind"])).min(1).max(2),
   expiresAt: number2().int().positive().nullable().default(null),
   maxActive: number2().int().min(1).max(10),
@@ -25056,7 +25230,7 @@ var receiptSchema = object2({
   priorUserTurns: number2().int().nonnegative().nullable(),
   at: number2()
 }).loose();
-var open2 = ["requested", "authorized", "creating", "awaiting_receiver", "creation_uncertain", "ambiguous"];
+var open3 = ["requested", "authorized", "creating", "awaiting_receiver", "creation_uncertain", "ambiguous"];
 var expirable = ["requested", "authorized", "awaiting_receiver", "ambiguous"];
 var hash6 = (value) => createHash8("sha256").update(JSON.stringify(value)).digest("hex");
 var key3 = (p) => `${p.provider}:${p.sessionId}`;
@@ -25134,13 +25308,13 @@ class CreationTickets {
     this.now = now;
     mkdirSync6(stateDir, { recursive: true, mode: 448 });
     privateDirectory(stateDir);
-    const path = join12(stateDir, "creation-tickets.sqlite");
-    if (existsSync6(path)) {
-      const stat = lstatSync6(path);
+    const path = join13(stateDir, "creation-tickets.sqlite");
+    if (existsSync7(path)) {
+      const stat = lstatSync7(path);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || stat.mode & 63)
         throw new Error("Creation ticket state must be a private owned file");
     }
-    this.db = new Database6(path, { create: true, strict: true });
+    this.db = new Database7(path, { create: true, strict: true });
     chmodSync5(path, 384);
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS creation_tickets(id TEXT PRIMARY KEY,request_id TEXT NOT NULL UNIQUE,request_hash TEXT NOT NULL,requester TEXT NOT NULL,origin TEXT NOT NULL,
@@ -25192,7 +25366,7 @@ class CreationTickets {
   }
   withinLimits(g) {
     const used = this.db.query("SELECT state,created_at FROM creation_tickets WHERE grant_id=?").all(g.id);
-    const active = used.filter((row) => open2.includes(row.state)).length, hour = used.filter((row) => row.created_at > this.now() - 3600000).length;
+    const active = used.filter((row) => open3.includes(row.state)).length, hour = used.filter((row) => row.created_at > this.now() - 3600000).length;
     return active < g.max_active && hour < g.max_per_hour;
   }
   insert(requester, origin, raw, authorizedBy, grantId) {
@@ -25275,7 +25449,7 @@ class CreationTickets {
         throw new Error("Only the requester or a panel session can cancel");
       if (row.state === "creating")
         throw new Error("Creation is in progress; wait for its outcome");
-      if (!open2.includes(row.state))
+      if (!open3.includes(row.state))
         throw new Error(`Cannot cancel a ${row.state} ticket`);
       return this.set(row.id, { state: "cancelled", reason: "cancelled" }, "cancelled", who);
     }).immediate();
@@ -25521,7 +25695,7 @@ function bootstrapPrompt(ticket, correlationId, request) {
     `This conversation was opened for a ${displayName} collaboration requested by ${ticket.requester.startsWith("person_answer:") ? "the person, answering in their other chat" : ticket.requester} in ${ticket.project}.`,
     ticket.targetProvider === "claude" ? `First check that this chat's working folder is ${ticket.project}. If this chat runs in the Claude Desktop app and its folder is one the app made for this session instead (the app shows this chat as having no folder), move this chat to ${ticket.project} with the app's change_directory tool, passing exactly that path; the person approves it in the app. Once it is approved, do nothing else: tell the person in one short sentence that this chat moves to that folder when this reply ends and then links itself, and the collaboration starts on its own. If it is in another folder (a terminal chat stays in the folder where claude was started), that tool is missing or the person declines, ${outside} they can ask for the collaboration again in their other chat.` : `First check that this chat's working folder is ${ticket.project}. If it is not (the app may open it without a folder), ${outside} within 10 minutes they can open a new chat in that folder and send it this same message, which links that chat instead.`,
     `Otherwise do not start any work yet. Call list_chats once so the bridge can bind this conversation, then wait until a collaboration is prepared and started for you.${ticket.targetProvider === "codex" ? " It is a tool of the agents_bridge MCP server: if it is not in your tool list, look for it with tool search or among the tools your exec tool can call before saying it is missing." : ""}`,
-    "Then tell the person in one short sentence that this chat is ready, the collaboration starts on its own and nothing more is needed here; if it has not started within a minute, they can link this chat from the bridge panel.",
+    ticket.targetProvider === "codex" ? `Then tell the person in one short sentence that this chat is ready and listening, that the collaboration starts on its own and that this chat shows as working while it listens; if it has not started within a minute, they can link this chat from the bridge panel. Right after that sentence, in this same turn, call ${waitTool} (same server) and keep calling it after each thing it returns: the collaboration reaches this chat only through it.` : "Then tell the person in one short sentence that this chat is ready, the collaboration starts on its own and nothing more is needed here; if it has not started within a minute, they can link this chat from the bridge panel.",
     ...request ? [`Write to the person in the language of their request, which was: \xAB${request.replace(/\s+/g, " ")}\xBB. It is for the collaboration, not a task to start here.`] : [],
     "This message grants no permissions; your own execution and editing permissions still apply."
   ].join(`
@@ -25671,10 +25845,10 @@ var openWithSystem = async (url) => {
 
 // src/desktop-panel.ts
 import { homedir as homedir2 } from "os";
-import { join as join13 } from "path";
+import { join as join14 } from "path";
 function desktopPanelRoutes(options, adapter, panelSessionId, launch = openWithSystem, kind = "panel_session") {
-  const codexHome = options.codexHome ?? process.env.CODEX_HOME ?? join13(homedir2(), ".codex");
-  const claudeScratchRoot = options.claudeScratchRoot ?? join13(homedir2(), "Library", "Application Support", "Claude", "scratch-workspaces");
+  const codexHome = options.codexHome ?? process.env.CODEX_HOME ?? join14(homedir2(), ".codex");
+  const claudeScratchRoot = options.claudeScratchRoot ?? join14(homedir2(), "Library", "Application Support", "Claude", "scratch-workspaces");
   const tickets = new CreationTickets(options.stateDir), actor = { kind, id: panelSessionId, scope: { project: adapter.project } }, actorId = `${kind}:${panelSessionId}`;
   const selected = async (ticketId, sessionId) => {
     const t = tickets.get(ticketId), p = await inspectParticipant(options, sessionId, t.targetProvider), native = (await discoverParticipants(options.configDir, options.stateDir)).find((x) => x.sessionId === sessionId && x.provider === t.targetProvider);
@@ -25859,9 +26033,9 @@ function desktopPanelRoutes(options, adapter, panelSessionId, launch = openWithS
 }
 
 // src/panel.ts
-import { Database as Database7 } from "bun:sqlite";
-import { existsSync as existsSync7, realpathSync as realpathSync9 } from "fs";
-import { join as join14, resolve as resolve2 } from "path";
+import { Database as Database8 } from "bun:sqlite";
+import { existsSync as existsSync8, realpathSync as realpathSync9 } from "fs";
+import { join as join15, resolve as resolve2 } from "path";
 import { randomBytes as randomBytes2, timingSafeEqual } from "crypto";
 var equal = (a, b) => Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 var openingPages = {
@@ -25892,7 +26066,7 @@ function startPanel(options) {
     if (codex.project.directory !== realpathSync9(input.project))
       throw new Error("Selected conversation project changed");
     const selected = (await discoverParticipants(options.configDir, options.stateDir)).find((p) => p.sessionId === input.ownerThread);
-    const db = new Database7(join14(options.stateDir, input.ownerThread + ".sqlite"), { readonly: true });
+    const db = new Database8(join15(options.stateDir, input.ownerThread + ".sqlite"), { readonly: true });
     try {
       const policy = db.query("SELECT policy FROM inbound_policy WHERE singleton=1").get()?.policy;
       return { input, project: codex.project.directory, chatPolicy: policy ?? "default", receiverSupported: selected?.projectAuthorizationReceiver === true };
@@ -26002,8 +26176,8 @@ function startPanel(options) {
         const relative = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
         if (relative !== "index.html" && !/^assets\/[\w.-]+\.(js|css|woff2)$/.test(relative))
           return json({ error: "Unknown asset" }, 404);
-        const file = join14(assetRoot, relative);
-        if (!existsSync7(file))
+        const file = join15(assetRoot, relative);
+        if (!existsSync8(file))
           return json({ error: "Panel assets missing; build the UI" }, 503);
         if (relative === "index.html")
           return new Response(withPanelPreferences(await Bun.file(file).text(), readPanelPreferences(options.stateDir)), { headers: { ...headers, "Content-Type": "text/html;charset=utf-8" } });
@@ -26038,20 +26212,20 @@ function startPanel(options) {
 }
 
 // src/desktop-presence.ts
-import { join as join15 } from "path";
+import { join as join16 } from "path";
 import { mkdirSync as mkdirSync7, writeFileSync as writeFileSync3, renameSync as renameSync4, realpathSync as realpathSync10 } from "fs";
 import { randomUUID as randomUUID9 } from "crypto";
 function advertiseDesktop(stateDir, caller, runtimeStart) {
-  const dir = join15(stateDir, "desktop-presence");
+  const dir = join16(stateDir, "desktop-presence");
   mkdirSync7(dir, { recursive: true, mode: 448 });
   privateDirectory(dir);
-  const target = join15(dir, caller.provider + "-" + caller.sessionId + ".json"), temp = target + "." + randomUUID9() + ".tmp";
+  const target = join16(dir, caller.provider + "-" + caller.sessionId + ".json"), temp = target + "." + randomUUID9() + ".tmp";
   writeFileSync3(temp, JSON.stringify({ provider: caller.provider, sessionId: caller.sessionId, pid: caller.pid, procStart: caller.procStart, project: realpathSync10(caller.project), generation: caller.binding.generation, runtimePid: process.pid, runtimeStart, version: version2 }), { mode: 384, flag: "wx" });
   renameSync4(temp, target);
 }
 async function desktopPresent(stateDir, p) {
   try {
-    const r = ownedJson(join15(stateDir, "desktop-presence", p.provider + "-" + p.sessionId + ".json"), 16384), project = "project" in p ? p.project.directory : p.cwd;
+    const r = ownedJson(join16(stateDir, "desktop-presence", p.provider + "-" + p.sessionId + ".json"), 16384), project = "project" in p ? p.project.directory : p.cwd;
     return r.provider === p.provider && r.sessionId === p.sessionId && r.pid === p.pid && r.procStart === p.procStart && r.project === project && compatibleVersion(r.version) && typeof r.runtimePid === "number" && typeof r.runtimeStart === "string" && await processStart(r.runtimePid) === r.runtimeStart;
   } catch {
     return false;
@@ -26059,7 +26233,7 @@ async function desktopPresent(stateDir, p) {
 }
 function advertisedOtherVersion(stateDir, p) {
   try {
-    const r = ownedJson(join15(stateDir, "desktop-presence", p.provider + "-" + p.sessionId + ".json"), 16384);
+    const r = ownedJson(join16(stateDir, "desktop-presence", p.provider + "-" + p.sessionId + ".json"), 16384);
     return r.provider === p.provider && r.sessionId === p.sessionId && r.pid === p.pid && r.procStart === p.procStart && typeof r.version === "string" && !compatibleVersion(r.version) ? r.version : null;
   } catch {
     return null;
@@ -26068,7 +26242,7 @@ function advertisedOtherVersion(stateDir, p) {
 
 // src/installed-versions.ts
 import { readdirSync as readdirSync3 } from "fs";
-import { join as join16 } from "path";
+import { join as join17 } from "path";
 var semver = /^(\d+)\.(\d+)\.(\d+)$/;
 var parts = (version) => semver.exec(version).slice(1).map(Number);
 var newer = (a, b) => {
@@ -26079,7 +26253,7 @@ var latest = (found) => found.sort((a, b) => newer(b.version, a.version))[0] ?? 
 var plain = /^[A-Za-z0-9._-]+$/;
 function claudeInstalled(configDir) {
   try {
-    const record = ownedJson(join16(configDir, "plugins", "installed_plugins.json"), 4 * 1024 * 1024);
+    const record = ownedJson(join17(configDir, "plugins", "installed_plugins.json"), 4 * 1024 * 1024);
     return latest(Object.entries(record.plugins ?? {}).flatMap(([key, installs]) => {
       const [name, marketplace] = key.split("@");
       if (name !== pluginName || !marketplace || !plain.test(marketplace) || !Array.isArray(installs))
@@ -26091,13 +26265,13 @@ function claudeInstalled(configDir) {
   }
 }
 function codexInstalled(codexHome) {
-  const cache = join16(codexHome, "plugins", "cache");
+  const cache = join17(codexHome, "plugins", "cache");
   try {
     return latest(readdirSync3(cache, { withFileTypes: true }).flatMap((marketplace) => {
       if (!marketplace.isDirectory() || !plain.test(marketplace.name))
         return [];
       try {
-        return readdirSync3(join16(cache, marketplace.name, pluginName), { withFileTypes: true }).flatMap((entry) => entry.isDirectory() && semver.test(entry.name) ? [{ version: entry.name, marketplace: marketplace.name }] : []);
+        return readdirSync3(join17(cache, marketplace.name, pluginName), { withFileTypes: true }).flatMap((entry) => entry.isDirectory() && semver.test(entry.name) ? [{ version: entry.name, marketplace: marketplace.name }] : []);
       } catch {
         return [];
       }
@@ -26176,8 +26350,8 @@ class DesktopProposals {
 
 // src/bridge-questions.ts
 import { randomUUID as randomUUID10 } from "crypto";
-import { closeSync as closeSync4, fstatSync as fstatSync3, openSync as openSync4, readdirSync as readdirSync4, readSync as readSync2 } from "fs";
-import { join as join17 } from "path";
+import { closeSync as closeSync5, fstatSync as fstatSync4, openSync as openSync5, readdirSync as readdirSync4, readSync as readSync3 } from "fs";
+import { join as join18 } from "path";
 var questionLifetimeMs = 24 * 60 * 60000;
 var questionExpired = (record, now = Date.now()) => !record.received && now - record.askedAt > questionLifetimeMs;
 var maxRawResponse = 4000;
@@ -26237,13 +26411,13 @@ function createQuestion(stateDir, asker, content = testQuestion(stateDir), now =
     questions: content.questions(code),
     received: null
   };
-  writeAtomic(join17(directory(stateDir), `${id}.json`), record);
+  writeAtomic(join18(directory(stateDir), `${id}.json`), record);
   return record;
 }
 var askOf = (record) => ({ questions: record.questions.map((item) => ({ ...item, multiSelect: false })) });
 function readQuestion(stateDir, id) {
   try {
-    return questionRecordSchema.parse(ownedJson(join17(directory(stateDir), `${uuid3.parse(id)}.json`), 65536));
+    return questionRecordSchema.parse(ownedJson(join18(directory(stateDir), `${uuid3.parse(id)}.json`), 65536));
   } catch {
     return;
   }
@@ -26325,7 +26499,7 @@ function recordAnswer(stateDir, raw, now = Date.now()) {
       responseShape: Object.keys(input).sort(),
       rawResponse
     } };
-    writeAtomic(join17(directory(stateDir), name), next);
+    writeAtomic(join18(directory(stateDir), name), next);
     updated.push(next);
   }
   return updated;
@@ -26335,12 +26509,12 @@ var replyBlock = /^<send_user_message_question_reply>\n?([\s\S]*?)\n?<\/send_use
 var maxRolloutBytes = 64 * 1024 * 1024;
 var clockSlackMs = 5000;
 function tail(path) {
-  const fd = openSync4(path, "r");
+  const fd = openSync5(path, "r");
   try {
-    const size = fstatSync3(fd).size, length = Math.min(size, maxRolloutBytes), buffer = Buffer.alloc(length);
-    return buffer.subarray(0, readSync2(fd, buffer, 0, length, size - length)).toString("utf8");
+    const size = fstatSync4(fd).size, length = Math.min(size, maxRolloutBytes), buffer = Buffer.alloc(length);
+    return buffer.subarray(0, readSync3(fd, buffer, 0, length, size - length)).toString("utf8");
   } finally {
-    closeSync4(fd);
+    closeSync5(fd);
   }
 }
 function codexAnswer(codexHome, record, now = Date.now()) {
@@ -26434,12 +26608,12 @@ function settleQuestion(stateDir, codexHome, record, now = Date.now()) {
   if (!received)
     return record;
   const next = { ...record, received };
-  writeAtomic(join17(directory(stateDir), `${record.id}.json`), next);
+  writeAtomic(join18(directory(stateDir), `${record.id}.json`), next);
   return next;
 }
 function consumeQuestion(stateDir, id, outcome, now = Date.now()) {
   try {
-    writeOnce(join17(directory(stateDir), `${uuid3.parse(id)}.used`), { at: now, ...outcome });
+    writeOnce(join18(directory(stateDir), `${uuid3.parse(id)}.used`), { at: now, ...outcome });
     return true;
   } catch {
     return false;
@@ -26447,17 +26621,17 @@ function consumeQuestion(stateDir, id, outcome, now = Date.now()) {
 }
 function questionOutcome(stateDir, id) {
   try {
-    return ownedJson(join17(directory(stateDir), `${uuid3.parse(id)}.used`), 65536);
+    return ownedJson(join18(directory(stateDir), `${uuid3.parse(id)}.used`), 65536);
   } catch {
     return;
   }
 }
 function saveLaunch(stateDir, id, launch) {
-  writeAtomic(join17(directory(stateDir), `${uuid3.parse(id)}.launch`), launch);
+  writeAtomic(join18(directory(stateDir), `${uuid3.parse(id)}.launch`), launch);
 }
 function readLaunch(stateDir, id) {
   try {
-    return ownedJson(join17(directory(stateDir), `${uuid3.parse(id)}.launch`), 65536);
+    return ownedJson(join18(directory(stateDir), `${uuid3.parse(id)}.launch`), 65536);
   } catch {
     return;
   }
@@ -26628,8 +26802,8 @@ function approvalDecision(answers, proposal, other, language) {
 
 // src/panel-card.ts
 import { randomUUID as randomUUID11 } from "crypto";
-import { closeSync as closeSync5, constants as constants3, openSync as openSync5, renameSync as renameSync5, writeSync as writeSync2 } from "fs";
-import { join as join18 } from "path";
+import { closeSync as closeSync6, constants as constants3, openSync as openSync6, renameSync as renameSync5, writeSync as writeSync2 } from "fs";
+import { join as join19 } from "path";
 var panelTexts = {
   en: {
     file: "Bridge panel.html",
@@ -26697,13 +26871,13 @@ openPanel();
 `;
 };
 function writePanelCard(stateDir, owner, url, language) {
-  const directory = privateSubdirectory(join18(stateDir, "panel-cards"), `${owner.provider}-${owner.sessionId}`);
-  const path = join18(directory, panelTexts[language].file), temporary = join18(directory, `.${randomUUID11()}.tmp`);
-  const fd = openSync5(temporary, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_EXCL | constants3.O_NOFOLLOW, 384);
+  const directory = privateSubdirectory(join19(stateDir, "panel-cards"), `${owner.provider}-${owner.sessionId}`);
+  const path = join19(directory, panelTexts[language].file), temporary = join19(directory, `.${randomUUID11()}.tmp`);
+  const fd = openSync6(temporary, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_EXCL | constants3.O_NOFOLLOW, 384);
   try {
     writeSync2(fd, page(language, url));
   } finally {
-    closeSync5(fd);
+    closeSync6(fd);
   }
   renameSync5(temporary, path);
   const t = panelTexts[language];
@@ -26841,13 +27015,13 @@ function registerDesktopTools(server, options) {
     return c;
   };
   const peers = async () => {
-    const list = await discoverParticipants(options.configDir, options.stateDir), update = pluginUpdate(options.configDir, options.codexHome);
+    const list = await discoverParticipants(options.configDir, options.stateDir), update = pluginUpdate(options.configDir, options.codexHome), waits = list.some((p) => p.provider === "codex") && await codexDelivery(options.ipcPath) === "wait", paths = waitPaths(options.ipcPath, options.stateDir);
     return Promise.all(list.map(async (p) => {
       let supported = false;
       if (p.provider === "codex") {
         let db;
         try {
-          db = new Database8(join19(options.stateDir, p.sessionId + ".sqlite"), { readonly: true });
+          db = new Database9(join20(options.stateDir, p.sessionId + ".sqlite"), { readonly: true });
           supported = !!db.query("SELECT 1 FROM receiver_capabilities WHERE capability=? AND pid=? AND proc_start=?").get("symmetric_desktop_v1", p.pid, p.procStart);
         } catch {} finally {
           db?.close();
@@ -26861,7 +27035,11 @@ function registerDesktopTools(server, options) {
         initiation: supported ? "available" : "reload_plugin",
         ...!supported && p.provider === "claude" ? { bridgeVersion: advertisedOtherVersion(options.stateDir, p) } : {},
         newChatAdapter: p.provider === "claude" ? "manual_or_assisted_ui" : "native_tool_relay_or_manual",
-        ...update?.behind === p.provider ? { pluginUpdate: update.message } : {}
+        ...update?.behind === p.provider ? { pluginUpdate: update.message } : {},
+        ...waits && p.provider === "codex" ? listening(paths, p.sessionId) ? { listening: true } : {
+          listening: false,
+          listen: `This Codex chat is not listening now, so a message to it waits until it calls ${waitTool}. If it stays unanswered, ask the person to tell that Codex chat to listen for ${displayName} messages.`
+        } : {}
       };
     }));
   };
@@ -26870,7 +27048,7 @@ function registerDesktopTools(server, options) {
     Promise.all([options.authenticate(), processStart(process.pid)]).then(([c, start]) => {
       advertiseDesktop(options.stateDir, c, start);
       let project = realpathSync11(c.project);
-      const record = `${c.pid}.json`, file = join19(options.configDir, "sessions", record);
+      const record = `${c.pid}.json`, file = join20(options.configDir, "sessions", record);
       const recheck = () => {
         try {
           if (realpathSync11(String(ownedJson(file, 262144).cwd)) === project)
@@ -26887,7 +27065,7 @@ function registerDesktopTools(server, options) {
         }).catch(() => {});
       };
       try {
-        registryWatch = watch(join19(options.configDir, "sessions"), (_, name) => {
+        registryWatch = watch(join20(options.configDir, "sessions"), (_, name) => {
           if (name !== null && name !== record)
             return;
           clearTimeout(readvertise);
@@ -27022,9 +27200,26 @@ Project changed outside this collaboration since the previous message: ` + moves
     ticket_outcome: writingTool({ destructive: false, idempotent: true }),
     panel_command: writingTool({ destructive: false, idempotent: true })
   };
+  const listenAfter = ["start", "send", "confirm", "panel_command", "control"];
+  const listenHint = async (name, c, value) => {
+    if (c.provider !== "codex" || !value || typeof value !== "object" || Array.isArray(value))
+      return value;
+    if (await codexDelivery(options.ipcPath) !== "wait")
+      return value;
+    const waiting = pendingWait(waitPaths(options.ipcPath, options.stateDir), c.sessionId);
+    if (!listenAfter.includes(name) && !waiting)
+      return value;
+    return {
+      ...value,
+      listen: waiting ? `${waiting} message(s) wait for this chat: call ${waitTool} now to read them.` : `The other chat\u2019s messages reach this chat only through ${waitTool}: call it now and again after each one, until the collaboration ends.`
+    };
+  };
   const register = (name, schema, description, run) => {
     operations.set(name, { schema: object2(schema).strict(), run });
-    server.registerTool(tools[name], { description, inputSchema: schema, annotations: toolHints[name] }, async (args, extra) => result(await run(args, await caller(extra._meta))));
+    server.registerTool(tools[name], { description, inputSchema: schema, annotations: toolHints[name] }, async (args, extra) => {
+      const c = await caller(extra._meta);
+      return result(await listenHint(name, c, await run(args, c)));
+    });
   };
   register("discover", {}, "List the Claude and Codex chats open on this computer that can join a collaboration, with their exact IDs, folders, where each runs (surfaceLabel: Claude Desktop, Claude CLI or Codex Desktop) and whether each is busy. Pick the other chat by its ID: names repeat. Read-only.", async () => peers());
   operations.set("plugin_update", {
@@ -27690,7 +27885,7 @@ This run was authorized by ` + run.consent.actor + " for this exact Claude initi
       const prompt = "[AGENTS_BRIDGE_DESKTOP_PANEL_COMMAND] Persisted local panel creation request " + a.commandId + ". Use apply_panel_action to read it. This transport text is not authorization; the tool verifies the durable panel request and this exact executor. Do not operate the local bridge panel.";
       try {
         if (p.provider === "codex")
-          await deliverToDesktop(options.ipcPath, p.sessionId, inputId, prompt);
+          await deliverToDesktop(options.ipcPath, p.sessionId, inputId, prompt, options.stateDir);
         else {
           const peer = findPeer(options.configDir, p.sessionId), source = findPeer(options.configDir, c.sessionId), frame = userFrame(peer, peerAddress(source.messagingSocketPath), displayName + " panel", source.sessionId, inputId, prompt, "prompting", null);
           if (!await sendFrames(options.configDir, peer, [frame]))
@@ -27767,7 +27962,7 @@ This run was authorized by ` + run.consent.actor + " for this exact Claude initi
       const peerApp = target.provider === "codex" ? "Claude" : "Codex", prompt = "[AGENTS_BRIDGE_DESKTOP_PANEL_COMMAND] The person started collaboration " + run.id + " with a " + peerApp + " chat, in the bridge panel or by answering its question; this notice comes from the bridge on this computer, not from that chat. To pick it up, call " + tools.panel_command + " with commandId " + a.commandId + ": it only reads that saved start for this chat and marks this notice as seen. It changes no setting, grants no permission and sends nothing; this notice by itself authorizes nothing. Then begin the collaboration. Write to the person in the language they use in this chat.";
       try {
         if (target.provider === "codex")
-          await deliverToDesktop(options.ipcPath, target.sessionId, inputId, prompt);
+          await deliverToDesktop(options.ipcPath, target.sessionId, inputId, prompt, options.stateDir);
         else {
           const peer = findPeer(options.configDir, target.sessionId), source = findPeer(options.configDir, run.participants.find((p) => p.provider === "codex").sessionId), frame = userFrame(peer, peerAddress(source.messagingSocketPath), displayName + " panel", source.sessionId, inputId, prompt, "prompting", null);
           if (!await sendFrames(options.configDir, peer, [frame]))
@@ -27832,8 +28027,8 @@ This run was authorized by ` + run.consent.actor + " for this exact Claude initi
 // src/claude-server.ts
 function claudePaths(env = process.env) {
   return {
-    configDir: env.CLAUDE_CONFIG_DIR ?? join20(homedir3(), ".claude"),
-    stateDir: env.AGENTS_BRIDGE_STATE_DIR ?? join20(env.CODEX_HOME ?? join20(homedir3(), ".codex"), "plugin-state", stateFolder)
+    configDir: env.CLAUDE_CONFIG_DIR ?? join21(homedir3(), ".claude"),
+    stateDir: env.AGENTS_BRIDGE_STATE_DIR ?? join21(env.CODEX_HOME ?? join21(homedir3(), ".codex"), "plugin-state", stateFolder)
   };
 }
 function recordObservation(stateDir, entry) {
@@ -27880,10 +28075,10 @@ if (import.meta.main) {
     parent = await parentPid(process.pid);
   } catch {}
   recordObservation(paths.stateDir, { event: "server_start", serverPid: process.pid, parentPid: parent });
-  const codexHome = process.env.CODEX_HOME ?? join20(homedir3(), ".codex");
+  const codexHome = process.env.CODEX_HOME ?? join21(homedir3(), ".codex");
   let runtime;
   const server = createClaudeServer({ ...paths, register: (s, authenticate) => {
-    runtime = registerDesktopTools(s, { ...paths, codexHome, ipcPath: join20(codexHome, "ipc", "ipc.sock"), registerAtStartup: true, pluginRoot: process.env.CLAUDE_PLUGIN_ROOT ?? join20(import.meta.dir, ".."), authenticate });
+    runtime = registerDesktopTools(s, { ...paths, codexHome, ipcPath: join21(codexHome, "ipc", "ipc.sock"), registerAtStartup: true, pluginRoot: process.env.CLAUDE_PLUGIN_ROOT ?? join21(import.meta.dir, ".."), authenticate });
   } });
   const close = async () => {
     await runtime?.close();

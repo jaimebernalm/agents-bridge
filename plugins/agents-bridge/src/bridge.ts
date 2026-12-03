@@ -209,7 +209,7 @@ export class Bridge {
 
   private async reconcileCoordination(){
     if(this.closing||!this.db.query('SELECT 1 FROM receiver r JOIN lifecycle l ON l.singleton=r.singleton WHERE r.pid=? AND l.active=1').get(process.pid))return;
-    if(this.db.query("SELECT 1 FROM messages WHERE direction='in' AND status IN ('submitting','unknown') AND desktop_input_id IS NOT NULL").get())await this.syncInputs();
+    if(this.db.query("SELECT 1 FROM messages WHERE direction='in' AND status IN ('submitting','queued','unknown') AND desktop_input_id IS NOT NULL").get())await this.syncInputs();
     for(const message of this.db.query<Message,[]>("SELECT * FROM messages WHERE direction='in' AND status='buffered' ORDER BY created_at,rowid").all())await this.deliver(message);
   }
 
@@ -237,11 +237,11 @@ export class Bridge {
   }
 
   private async syncInputs() {
-    const inputs = await readDesktopInputs(this.ipcPath, this.threadId);
+    const inputs = await readDesktopInputs(this.ipcPath, this.threadId, this.stateDir);
     for(const input of inputs.consumed){
-      const messages=this.db.query<{id:string;desktop_input_id:string|null},[string|null,string]>("SELECT id,desktop_input_id FROM messages WHERE direction='in' AND (desktop_input_id=? OR native_input_id=?) AND status IN ('submitting','started','steered','unknown')").all(input.clientId,input.id);
+      const messages=this.db.query<{id:string;desktop_input_id:string|null},[string|null,string]>("SELECT id,desktop_input_id FROM messages WHERE direction='in' AND (desktop_input_id=? OR native_input_id=?) AND status IN ('submitting','started','steered','queued','unknown')").all(input.clientId,input.id);
       for(const message of messages){
-        this.db.run("UPDATE messages SET awaiting_input=0,native_input_id=?,status=CASE WHEN status='unknown' THEN 'consumed' ELSE status END WHERE id=?",[input.id,message.id]);
+        this.db.run("UPDATE messages SET awaiting_input=0,native_input_id=?,status=CASE WHEN status IN ('unknown','queued') THEN 'consumed' ELSE status END WHERE id=?",[input.id,message.id]);
         if(message.desktop_input_id)this.desktopRuns.nativeConsumed(message.id,message.desktop_input_id);
       }
     }
@@ -584,7 +584,7 @@ export class Bridge {
     const pending = this.db.query<Subscription, [number]>("SELECT * FROM idle_requests WHERE direction='in' AND status='waiting' AND expires_at>?").all(Date.now());
     if (!pending.length) return;
     await this.syncInputs();
-    if (this.unreadCount() || (await readDesktopRuntime(this.ipcPath, this.threadId)).status !== 'idle') return;
+    if (this.unreadCount() || (await readDesktopRuntime(this.ipcPath, this.threadId, this.stateDir)).status !== 'idle') return;
     for (const subscription of pending) {
       if (!this.db.run("UPDATE idle_requests SET status='submitting' WHERE id=? AND status='waiting'", [subscription.id]).changes) continue;
       try {
@@ -666,7 +666,7 @@ export class Bridge {
         await this.receipt(message,'dropped','run-not-active'); return;
       }
       this.desktopRuns.nativeIntent(message.id,inputId);
-      const result = await deliverToDesktop(this.ipcPath, this.threadId, inputId, text);
+      const result = await deliverToDesktop(this.ipcPath, this.threadId, inputId, text, this.stateDir);
       this.db.run('UPDATE messages SET status=?,turn_id=? WHERE id=?', [result.status, result.turnId, message.id]);
       this.desktopRuns.transport(message.id,result.status);
       if (message.status === 'held') await this.receipt(message, 'delivered');
