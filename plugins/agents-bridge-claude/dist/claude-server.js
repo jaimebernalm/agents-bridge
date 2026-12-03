@@ -6922,7 +6922,7 @@ var require_dist = __commonJS(function(exports, module) {
 
 // src/claude-server.ts
 import { homedir as homedir3 } from "os";
-import { join as join19 } from "path";
+import { join as join20 } from "path";
 
 // node_modules/zod/v3/helpers/util.js
 var util;
@@ -22253,7 +22253,7 @@ async function authenticateClaudeCaller(options, trace = []) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.5",
+  version: "1.0.6",
   private: true,
   type: "module",
   scripts: {
@@ -22283,12 +22283,13 @@ var package_default = {
 // src/version.ts
 var version2 = package_default.version;
 var releaseLine = (value) => /^(\d+\.\d+)\.\d+/.exec(value)?.[1] ?? null;
-var compatibleVersion = (other) => typeof other === "string" && releaseLine(other) !== null && releaseLine(other) === releaseLine(version2);
+var compatibleVersions = (a, b) => typeof a === "string" && typeof b === "string" && releaseLine(a) !== null && releaseLine(a) === releaseLine(b);
+var compatibleVersion = (other) => compatibleVersions(other, version2);
 
 // src/desktop-runtime.ts
 import { randomUUID as randomUUID12 } from "crypto";
 import { Database as Database8 } from "bun:sqlite";
-import { join as join18 } from "path";
+import { join as join19 } from "path";
 import { realpathSync as realpathSync11, watch } from "fs";
 
 // src/desktop-runs.ts
@@ -25762,7 +25763,7 @@ function desktopPanelRoutes(options, adapter, panelSessionId, launch = openWithS
             bindingErrors[ticket.id] = error instanceof Error ? error.message : "Host receipt rejected";
           }
         }
-        const proposals = await adapter.invoke("proposals", {}, actorId).catch(() => []), startQueue = await adapter.invoke("start_queue", {}, actorId).catch(() => ({ waiting: {}, ended: {} }));
+        const proposals = await adapter.invoke("proposals", {}, actorId).catch(() => []), startQueue = await adapter.invoke("start_queue", {}, actorId).catch(() => ({ waiting: {}, ended: {} })), pluginUpdate = await adapter.invoke("plugin_update", {}, actorId).catch(() => null);
         return {
           principal: adapter.principal,
           project: adapter.project,
@@ -25770,6 +25771,7 @@ function desktopPanelRoutes(options, adapter, panelSessionId, launch = openWithS
           participants,
           proposals,
           startQueue,
+          pluginUpdate,
           tickets: tickets.list(adapter.project),
           grants: tickets.grants(adapter.project),
           bindingErrors
@@ -26064,6 +26066,60 @@ function advertisedOtherVersion(stateDir, p) {
   }
 }
 
+// src/installed-versions.ts
+import { readdirSync as readdirSync3 } from "fs";
+import { join as join16 } from "path";
+var semver = /^(\d+)\.(\d+)\.(\d+)$/;
+var parts = (version) => semver.exec(version).slice(1).map(Number);
+var newer = (a, b) => {
+  const x = parts(a), y = parts(b);
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+};
+var latest = (found) => found.sort((a, b) => newer(b.version, a.version))[0] ?? null;
+var plain = /^[A-Za-z0-9._-]+$/;
+function claudeInstalled(configDir) {
+  try {
+    const record = ownedJson(join16(configDir, "plugins", "installed_plugins.json"), 4 * 1024 * 1024);
+    return latest(Object.entries(record.plugins ?? {}).flatMap(([key, installs]) => {
+      const [name, marketplace] = key.split("@");
+      if (name !== pluginName || !marketplace || !plain.test(marketplace) || !Array.isArray(installs))
+        return [];
+      return installs.flatMap((i) => typeof i.version === "string" && semver.test(i.version) ? [{ version: i.version, marketplace }] : []);
+    }));
+  } catch {
+    return null;
+  }
+}
+function codexInstalled(codexHome) {
+  const cache = join16(codexHome, "plugins", "cache");
+  try {
+    return latest(readdirSync3(cache, { withFileTypes: true }).flatMap((marketplace) => {
+      if (!marketplace.isDirectory() || !plain.test(marketplace.name))
+        return [];
+      try {
+        return readdirSync3(join16(cache, marketplace.name, pluginName), { withFileTypes: true }).flatMap((entry) => entry.isDirectory() && semver.test(entry.name) ? [{ version: entry.name, marketplace: marketplace.name }] : []);
+      } catch {
+        return [];
+      }
+    }));
+  } catch {
+    return null;
+  }
+}
+function pluginUpdate(configDir, codexHome) {
+  const claude = claudeInstalled(configDir), codex = codexInstalled(codexHome);
+  if (!claude || !codex || claude.version === codex.version)
+    return null;
+  const behind = newer(claude.version, codex.version) > 0 ? "codex" : "claude", app = behind === "codex" ? "Codex" : "Claude", command = behind === "codex" ? `codex plugin marketplace upgrade ${codex.marketplace} && codex plugin add ${pluginName}@${codex.marketplace}` : `claude plugin marketplace update ${claude.marketplace} && claude plugin update ${pluginName}@${claude.marketplace}`, blocking = !compatibleVersions(claude.version, codex.version);
+  return {
+    behind,
+    installed: { codex: codex.version, claude: claude.version },
+    blocking,
+    command,
+    message: `${app} has ${displayName} ${behind === "codex" ? codex.version : claude.version} installed and ` + `${behind === "codex" ? "Claude" : "Codex"} has ${behind === "codex" ? claude.version : codex.version}. ` + (blocking ? "The two cannot work together until both are on the same release. " : "They still work together. ") + `Offer the person to update it in ${app} for them, from this chat. Only if they say yes, run \`${command}\` in your terminal ` + `(either app's chat can run it). Then tell them to open a new ${app} chat, because open chats keep the version they started with` + (behind === "codex" ? ", and to trust the plugin\u2019s hooks again if Codex asks." : ".") + " If you cannot run it, give them the command to run themselves."
+  };
+}
+
 // src/desktop-proposals.ts
 var proposalShape = {
   requestId: string2().uuid(),
@@ -26120,8 +26176,8 @@ class DesktopProposals {
 
 // src/bridge-questions.ts
 import { randomUUID as randomUUID10 } from "crypto";
-import { closeSync as closeSync4, fstatSync as fstatSync3, openSync as openSync4, readdirSync as readdirSync3, readSync as readSync2 } from "fs";
-import { join as join16 } from "path";
+import { closeSync as closeSync4, fstatSync as fstatSync3, openSync as openSync4, readdirSync as readdirSync4, readSync as readSync2 } from "fs";
+import { join as join17 } from "path";
 var questionLifetimeMs = 24 * 60 * 60000;
 var questionExpired = (record, now = Date.now()) => !record.received && now - record.askedAt > questionLifetimeMs;
 var maxRawResponse = 4000;
@@ -26181,13 +26237,13 @@ function createQuestion(stateDir, asker, content = testQuestion(stateDir), now =
     questions: content.questions(code),
     received: null
   };
-  writeAtomic(join16(directory(stateDir), `${id}.json`), record);
+  writeAtomic(join17(directory(stateDir), `${id}.json`), record);
   return record;
 }
 var askOf = (record) => ({ questions: record.questions.map((item) => ({ ...item, multiSelect: false })) });
 function readQuestion(stateDir, id) {
   try {
-    return questionRecordSchema.parse(ownedJson(join16(directory(stateDir), `${uuid3.parse(id)}.json`), 65536));
+    return questionRecordSchema.parse(ownedJson(join17(directory(stateDir), `${uuid3.parse(id)}.json`), 65536));
   } catch {
     return;
   }
@@ -26249,7 +26305,7 @@ function recordAnswer(stateDir, raw, now = Date.now()) {
   const shown = JSON.stringify(input.tool_input ?? null), questions = shownQuestions(input.tool_input);
   let names;
   try {
-    names = readdirSync3(directory(stateDir)).filter((name) => name.endsWith(".json"));
+    names = readdirSync4(directory(stateDir)).filter((name) => name.endsWith(".json"));
   } catch {
     return [];
   }
@@ -26269,7 +26325,7 @@ function recordAnswer(stateDir, raw, now = Date.now()) {
       responseShape: Object.keys(input).sort(),
       rawResponse
     } };
-    writeAtomic(join16(directory(stateDir), name), next);
+    writeAtomic(join17(directory(stateDir), name), next);
     updated.push(next);
   }
   return updated;
@@ -26378,12 +26434,12 @@ function settleQuestion(stateDir, codexHome, record, now = Date.now()) {
   if (!received)
     return record;
   const next = { ...record, received };
-  writeAtomic(join16(directory(stateDir), `${record.id}.json`), next);
+  writeAtomic(join17(directory(stateDir), `${record.id}.json`), next);
   return next;
 }
 function consumeQuestion(stateDir, id, outcome, now = Date.now()) {
   try {
-    writeOnce(join16(directory(stateDir), `${uuid3.parse(id)}.used`), { at: now, ...outcome });
+    writeOnce(join17(directory(stateDir), `${uuid3.parse(id)}.used`), { at: now, ...outcome });
     return true;
   } catch {
     return false;
@@ -26391,17 +26447,17 @@ function consumeQuestion(stateDir, id, outcome, now = Date.now()) {
 }
 function questionOutcome(stateDir, id) {
   try {
-    return ownedJson(join16(directory(stateDir), `${uuid3.parse(id)}.used`), 65536);
+    return ownedJson(join17(directory(stateDir), `${uuid3.parse(id)}.used`), 65536);
   } catch {
     return;
   }
 }
 function saveLaunch(stateDir, id, launch) {
-  writeAtomic(join16(directory(stateDir), `${uuid3.parse(id)}.launch`), launch);
+  writeAtomic(join17(directory(stateDir), `${uuid3.parse(id)}.launch`), launch);
 }
 function readLaunch(stateDir, id) {
   try {
-    return ownedJson(join16(directory(stateDir), `${uuid3.parse(id)}.launch`), 65536);
+    return ownedJson(join17(directory(stateDir), `${uuid3.parse(id)}.launch`), 65536);
   } catch {
     return;
   }
@@ -26573,7 +26629,7 @@ function approvalDecision(answers, proposal, other, language) {
 // src/panel-card.ts
 import { randomUUID as randomUUID11 } from "crypto";
 import { closeSync as closeSync5, constants as constants3, openSync as openSync5, renameSync as renameSync5, writeSync as writeSync2 } from "fs";
-import { join as join17 } from "path";
+import { join as join18 } from "path";
 var panelTexts = {
   en: {
     file: "Bridge panel.html",
@@ -26641,8 +26697,8 @@ openPanel();
 `;
 };
 function writePanelCard(stateDir, owner, url, language) {
-  const directory = privateSubdirectory(join17(stateDir, "panel-cards"), `${owner.provider}-${owner.sessionId}`);
-  const path = join17(directory, panelTexts[language].file), temporary = join17(directory, `.${randomUUID11()}.tmp`);
+  const directory = privateSubdirectory(join18(stateDir, "panel-cards"), `${owner.provider}-${owner.sessionId}`);
+  const path = join18(directory, panelTexts[language].file), temporary = join18(directory, `.${randomUUID11()}.tmp`);
   const fd = openSync5(temporary, constants3.O_WRONLY | constants3.O_CREAT | constants3.O_EXCL | constants3.O_NOFOLLOW, 384);
   try {
     writeSync2(fd, page(language, url));
@@ -26785,13 +26841,13 @@ function registerDesktopTools(server, options) {
     return c;
   };
   const peers = async () => {
-    const list = await discoverParticipants(options.configDir, options.stateDir);
+    const list = await discoverParticipants(options.configDir, options.stateDir), update = pluginUpdate(options.configDir, options.codexHome);
     return Promise.all(list.map(async (p) => {
       let supported = false;
       if (p.provider === "codex") {
         let db;
         try {
-          db = new Database8(join18(options.stateDir, p.sessionId + ".sqlite"), { readonly: true });
+          db = new Database8(join19(options.stateDir, p.sessionId + ".sqlite"), { readonly: true });
           supported = !!db.query("SELECT 1 FROM receiver_capabilities WHERE capability=? AND pid=? AND proc_start=?").get("symmetric_desktop_v1", p.pid, p.procStart);
         } catch {} finally {
           db?.close();
@@ -26804,7 +26860,8 @@ function registerDesktopTools(server, options) {
         symmetricDesktop: supported,
         initiation: supported ? "available" : "reload_plugin",
         ...!supported && p.provider === "claude" ? { bridgeVersion: advertisedOtherVersion(options.stateDir, p) } : {},
-        newChatAdapter: p.provider === "claude" ? "manual_or_assisted_ui" : "native_tool_relay_or_manual"
+        newChatAdapter: p.provider === "claude" ? "manual_or_assisted_ui" : "native_tool_relay_or_manual",
+        ...update?.behind === p.provider ? { pluginUpdate: update.message } : {}
       };
     }));
   };
@@ -26813,7 +26870,7 @@ function registerDesktopTools(server, options) {
     Promise.all([options.authenticate(), processStart(process.pid)]).then(([c, start]) => {
       advertiseDesktop(options.stateDir, c, start);
       let project = realpathSync11(c.project);
-      const record = `${c.pid}.json`, file = join18(options.configDir, "sessions", record);
+      const record = `${c.pid}.json`, file = join19(options.configDir, "sessions", record);
       const recheck = () => {
         try {
           if (realpathSync11(String(ownedJson(file, 262144).cwd)) === project)
@@ -26830,7 +26887,7 @@ function registerDesktopTools(server, options) {
         }).catch(() => {});
       };
       try {
-        registryWatch = watch(join18(options.configDir, "sessions"), (_, name) => {
+        registryWatch = watch(join19(options.configDir, "sessions"), (_, name) => {
           if (name !== null && name !== record)
             return;
           clearTimeout(readvertise);
@@ -26970,6 +27027,10 @@ Project changed outside this collaboration since the previous message: ` + moves
     server.registerTool(tools[name], { description, inputSchema: schema, annotations: toolHints[name] }, async (args, extra) => result(await run(args, await caller(extra._meta))));
   };
   register("discover", {}, "List the Claude and Codex chats open on this computer that can join a collaboration, with their exact IDs, folders, where each runs (surfaceLabel: Claude Desktop, Claude CLI or Codex Desktop) and whether each is busy. Pick the other chat by its ID: names repeat. Read-only.", async () => peers());
+  operations.set("plugin_update", {
+    schema: object2({}).strict(),
+    run: () => pluginUpdate(options.configDir, options.codexHome)
+  });
   register("preflight", { peerId: uuid3 }, "Before starting a collaboration with a chat, check that both chats run this bridge in the same project and can receive messages, and whether the person must approve in the panel first. Read-only: sends nothing and grants nothing.", async (a, c) => preflight(c, a.peerId, true));
   register("panel", {}, "Open the collaboration panel in the person\u2019s browser, where they approve, follow and steer collaborations. Returns a link without credentials and starts nothing.", async (_a, c) => privatePanel(c, true));
   register("prepare", {
@@ -27771,8 +27832,8 @@ This run was authorized by ` + run.consent.actor + " for this exact Claude initi
 // src/claude-server.ts
 function claudePaths(env = process.env) {
   return {
-    configDir: env.CLAUDE_CONFIG_DIR ?? join19(homedir3(), ".claude"),
-    stateDir: env.AGENTS_BRIDGE_STATE_DIR ?? join19(env.CODEX_HOME ?? join19(homedir3(), ".codex"), "plugin-state", stateFolder)
+    configDir: env.CLAUDE_CONFIG_DIR ?? join20(homedir3(), ".claude"),
+    stateDir: env.AGENTS_BRIDGE_STATE_DIR ?? join20(env.CODEX_HOME ?? join20(homedir3(), ".codex"), "plugin-state", stateFolder)
   };
 }
 function recordObservation(stateDir, entry) {
@@ -27819,10 +27880,10 @@ if (import.meta.main) {
     parent = await parentPid(process.pid);
   } catch {}
   recordObservation(paths.stateDir, { event: "server_start", serverPid: process.pid, parentPid: parent });
-  const codexHome = process.env.CODEX_HOME ?? join19(homedir3(), ".codex");
+  const codexHome = process.env.CODEX_HOME ?? join20(homedir3(), ".codex");
   let runtime;
   const server = createClaudeServer({ ...paths, register: (s, authenticate) => {
-    runtime = registerDesktopTools(s, { ...paths, codexHome, ipcPath: join19(codexHome, "ipc", "ipc.sock"), registerAtStartup: true, pluginRoot: process.env.CLAUDE_PLUGIN_ROOT ?? join19(import.meta.dir, ".."), authenticate });
+    runtime = registerDesktopTools(s, { ...paths, codexHome, ipcPath: join20(codexHome, "ipc", "ipc.sock"), registerAtStartup: true, pluginRoot: process.env.CLAUDE_PLUGIN_ROOT ?? join20(import.meta.dir, ".."), authenticate });
   } });
   const close = async () => {
     await runtime?.close();
