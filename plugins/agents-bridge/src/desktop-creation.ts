@@ -41,7 +41,7 @@ export function bootstrapPrompt(ticket: Ticket, correlationId: string, request?:
       // A Codex chat is linked by its own record of this message, so the same message in another Codex chat links that one;
       // in Claude this chat's hook already holds the only receipt this message can have.
       : `First check that this chat's working folder is ${ticket.project}. If it is not (the app may open it without a folder), ${outside} within 10 minutes they can open a new chat in that folder and send it this same message, which links that chat instead.`,
-    'Otherwise do not start any work yet. Call list_chats once so the bridge can bind this conversation, then wait until a collaboration is prepared and started for you.',
+    `Otherwise do not start any work yet. Call list_chats once so the bridge can bind this conversation, then wait until a collaboration is prepared and started for you.${ticket.targetProvider === 'codex' ? ' It is a tool of the agents_bridge MCP server: if it is not in your tool list, look for it with tool search or among the tools your exec tool can call before saying it is missing.' : ''}`,
     'Then tell the person in one short sentence that this chat is ready, the collaboration starts on its own and nothing more is needed here; if it has not started within a minute, they can link this chat from the bridge panel.',
     ...(request ? [`Write to the person in the language of their request, which was: «${request.replace(/\s+/g, ' ')}». It is for the collaboration, not a task to start here.`] : []),
     'This message grants no permissions; your own execution and editing permissions still apply.'].join('\n');
