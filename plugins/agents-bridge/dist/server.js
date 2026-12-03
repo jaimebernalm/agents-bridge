@@ -6922,7 +6922,7 @@ var require_dist = __commonJS(function(exports, module) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.9",
+  version: "1.0.10",
   private: true,
   type: "module",
   scripts: {
@@ -14058,6 +14058,9 @@ function open2(stateDir, threadId) {
     );
     CREATE TABLE IF NOT EXISTS wait_listener (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, since INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS wait_run (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), run_id TEXT NOT NULL
     );`);
   return db;
 }
@@ -14088,6 +14091,15 @@ function pendingWait(paths, threadId) {
   } catch {
     return 0;
   }
+}
+function watchedRun(paths, threadId, set) {
+  return use(paths.stateDir, threadId, (db) => {
+    if (set === null)
+      db.run("DELETE FROM wait_run");
+    else if (set)
+      db.run("INSERT INTO wait_run VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET run_id=excluded.run_id", [set]);
+    return db.query("SELECT run_id FROM wait_run WHERE singleton=1").get()?.run_id ?? null;
+  });
 }
 function setListening(paths, threadId, listening) {
   use(paths.stateDir, threadId, (db) => listening ? db.run("INSERT INTO wait_listener VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET pid=excluded.pid,since=excluded.since", [process.pid, Date.now()]) : db.run("DELETE FROM wait_listener WHERE singleton=1 AND pid=?", [process.pid]));
@@ -29324,8 +29336,7 @@ server.registerTool(waitTool, {
   inputSchema: { maxMinutes: number2().int().min(1).max(55).optional() },
   annotations: { ...readOnlyTool, idempotentHint: false }
 }, async ({ maxMinutes }, extra) => {
-  const threadId = callerThread(extra._meta);
-  current(extra._meta);
+  const threadId = callerThread(extra._meta), own = current(extra._meta);
   await ownReceiver(threadId);
   if (await codexDelivery(ipcPath) === "push")
     return result2({
@@ -29336,13 +29347,32 @@ server.registerTool(waitTool, {
   const paths = waitPaths(ipcPath, stateDir), deadline = Date.now() + (maxMinutes ?? 30) * 60000;
   setListening(paths, threadId, true);
   try {
-    while (!extra.signal.aborted && Date.now() < deadline) {
+    for (let checked = 0;!extra.signal.aborted && Date.now() < deadline; ) {
       const messages = claimWait(paths, threadId);
       if (messages.length)
         return { content: [
           { type: "text", text: JSON.stringify({ messages: messages.length, next: `The person cannot see these messages in this chat: first tell them in one or two sentences, in their language, what the other chat sent. Then handle them, answer with send_message where one asks for it, and call ${waitTool} again unless the collaboration has ended.` }) },
           ...messages.map((message) => ({ type: "text", text: message.text }))
         ] };
+      if (Date.now() - checked >= 1000) {
+        checked = Date.now();
+        const running = own.desktopRuns.activeFor({ provider: "codex", sessionId: threadId }), watched = watchedRun(paths, threadId);
+        if (running) {
+          if (running !== watched)
+            watchedRun(paths, threadId, running);
+        } else if (watched) {
+          watchedRun(paths, threadId, null);
+          let state = "ended";
+          try {
+            state = own.desktopRuns.status(watched, { provider: "codex", sessionId: threadId }).state;
+          } catch {}
+          return result2({
+            messages: [],
+            ended: { runId: watched, state },
+            next: `The collaboration is over (${state}), so this chat stops listening. Tell the person in their language that it ended and give them the result, reading ${tools.status} for it if needed, then end your turn. Call ${waitTool} again only if a new collaboration starts.`
+          });
+        }
+      }
       await Bun.sleep(300);
     }
     return result2({ messages: [], next: `Nothing arrived yet. Call ${waitTool} again to keep listening, unless the collaboration has ended or the person asked for something else.` });

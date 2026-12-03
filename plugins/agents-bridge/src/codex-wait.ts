@@ -46,6 +46,9 @@ function open(stateDir: string, threadId: string) {
     );
     CREATE TABLE IF NOT EXISTS wait_listener (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, since INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS wait_run (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), run_id TEXT NOT NULL
     );`);
   return db;
 }
@@ -74,6 +77,15 @@ export function claimWait(paths: WaitPaths, threadId: string): Queued[] {
 export function pendingWait(paths: WaitPaths, threadId: string) {
   try { return use(paths.stateDir, threadId, db => db.query<{ n: number }, []>('SELECT count(*) n FROM wait_queue WHERE claimed_at IS NULL').get()!.n); }
   catch { return 0; }
+}
+
+/** The collaboration a wait of this chat last saw running, kept so a later wait can tell that it has ended. */
+export function watchedRun(paths: WaitPaths, threadId: string, set?: string | null) {
+  return use(paths.stateDir, threadId, db => {
+    if (set === null) db.run('DELETE FROM wait_run');
+    else if (set) db.run('INSERT INTO wait_run VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET run_id=excluded.run_id', [set]);
+    return db.query<{ run_id: string }, []>('SELECT run_id FROM wait_run WHERE singleton=1').get()?.run_id ?? null;
+  });
 }
 
 export function setListening(paths: WaitPaths, threadId: string, listening: boolean) {

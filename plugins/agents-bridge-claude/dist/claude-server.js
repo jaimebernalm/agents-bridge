@@ -22254,7 +22254,7 @@ async function authenticateClaudeCaller(options, trace = []) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.9",
+  version: "1.0.10",
   private: true,
   type: "module",
   scripts: {
@@ -22568,6 +22568,9 @@ function open2(stateDir, threadId) {
     );
     CREATE TABLE IF NOT EXISTS wait_listener (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, since INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS wait_run (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), run_id TEXT NOT NULL
     );`);
   return db;
 }
