@@ -18,8 +18,13 @@ test('a verified startup advertises live presence without opening a collaboratio
   expect(await desktopPresent(stateDir,peer)).toBe(true);expect(readdirSync(stateDir)).toEqual(['desktop-presence']);
   expect(await desktopPresent(stateDir,{...peer,sessionId:randomUUID()})).toBe(false);expect(await desktopPresent(stateDir,{...peer,cwd:root+'/different'})).toBe(false);
   const path=join(stateDir,'desktop-presence','claude-'+c.sessionId+'.json'),record=JSON.parse(readFileSync(path,'utf8'));writeFileSync(path,JSON.stringify({...record,runtimeStart:'obsolete process'}),{mode:0o600});expect(await desktopPresent(stateDir,peer)).toBe(false);
-  // A chat still on an older bridge is not present, and says which version it runs.
-  expect(advertisedOtherVersion(stateDir,peer)).toBeNull();writeFileSync(path,JSON.stringify({...record,version:'0.0.1'}),{mode:0o600});expect(await desktopPresent(stateDir,peer)).toBe(false);expect(advertisedOtherVersion(stateDir,peer)).toBe('0.0.1');expect(advertisedOtherVersion(stateDir,{...peer,pid:peer.pid+1})).toBeNull();
+  // A chat on another release line is not present, and says which version it runs.
+  expect(advertisedOtherVersion(stateDir,peer)).toBeNull();
+  // The two apps update separately: another patch of the same release line still works with this one.
+  const [major,minor,patch]=record.version.split('.').map(Number),otherPatch=`${major}.${minor}.${patch+1}`;
+  writeFileSync(path,JSON.stringify({...record,version:otherPatch}),{mode:0o600});expect(await desktopPresent(stateDir,peer)).toBe(true);expect(advertisedOtherVersion(stateDir,peer)).toBeNull();
+  writeFileSync(path,JSON.stringify({...record,version:`${major}.${minor+1}.0`}),{mode:0o600});expect(await desktopPresent(stateDir,peer)).toBe(false);expect(advertisedOtherVersion(stateDir,peer)).toBe(`${major}.${minor+1}.0`);
+  writeFileSync(path,JSON.stringify({...record,version:'0.0.1'}),{mode:0o600});expect(await desktopPresent(stateDir,peer)).toBe(false);expect(advertisedOtherVersion(stateDir,peer)).toBe('0.0.1');expect(advertisedOtherVersion(stateDir,{...peer,pid:peer.pid+1})).toBeNull();
  }finally{await runtime.close();await server.close();rmSync(root,{recursive:true,force:true})}
 });
 
