@@ -6638,7 +6638,7 @@ function serializeFrame(frame) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.9",
+  version: "1.0.10",
   private: true,
   type: "module",
   scripts: {
@@ -7093,6 +7093,9 @@ function open2(stateDir, threadId) {
     );
     CREATE TABLE IF NOT EXISTS wait_listener (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, since INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS wait_run (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), run_id TEXT NOT NULL
     );`);
   return db;
 }
@@ -7123,6 +7126,15 @@ function pendingWait(paths, threadId) {
   } catch {
     return 0;
   }
+}
+function watchedRun(paths, threadId, set) {
+  return use(paths.stateDir, threadId, (db) => {
+    if (set === null)
+      db.run("DELETE FROM wait_run");
+    else if (set)
+      db.run("INSERT INTO wait_run VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET run_id=excluded.run_id", [set]);
+    return db.query("SELECT run_id FROM wait_run WHERE singleton=1").get()?.run_id ?? null;
+  });
 }
 function setListening(paths, threadId, listening) {
   use(paths.stateDir, threadId, (db) => listening ? db.run("INSERT INTO wait_listener VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET pid=excluded.pid,since=excluded.since", [process.pid, Date.now()]) : db.run("DELETE FROM wait_listener WHERE singleton=1 AND pid=?", [process.pid]));

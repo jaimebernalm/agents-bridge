@@ -13,9 +13,9 @@ import { activateReceiver } from './activation';
 import { doctor } from './doctor';
 import { ownCodexParticipant } from './participants';
 import { setReaderApp } from './project';
-import { diagnoseTool, serverInstructions, serverName, stateFolder, waitTool } from './names';
+import { diagnoseTool, serverInstructions, serverName, stateFolder, tools, waitTool } from './names';
 import { codexDelivery, readDesktopInfo } from './desktop';
-import { claimWait, setListening, waitPaths } from './codex-wait';
+import { claimWait, setListening, waitPaths, watchedRun } from './codex-wait';
 import { readOnlyTool, writingTool } from './tool-hints';
 
 setReaderApp('Codex');
@@ -115,19 +115,32 @@ async function ownReceiver(threadId: string) {
 server.registerTool(waitTool, { description: 'Wait for the other chat’s next messages and return them. A Codex chat receives nothing between turns, so call this after sending a message that expects an answer or once a collaboration is prepared for this chat, and call it again after handling what it returns, until the collaboration ends. Returns early with nothing when the time is up: call it again to keep listening. Leave maxMinutes out unless the person asked for a shorter wait: the other chat often needs several minutes, and each wait that ends empty costs a turn. Sends nothing and changes no setting.',
   inputSchema: { maxMinutes: z.number().int().min(1).max(55).optional() }, annotations: { ...readOnlyTool, idempotentHint: false } },
   async ({ maxMinutes }, extra) => {
-    const threadId = callerThread(extra._meta);
-    current(extra._meta);
+    const threadId = callerThread(extra._meta), own = current(extra._meta);
     await ownReceiver(threadId);
     if (await codexDelivery(ipcPath) === 'push') return result({ messages: [], listening: false,
       next: 'This Codex app delivers messages to this chat on its own; no waiting is needed.' });
     const paths = waitPaths(ipcPath, stateDir), deadline = Date.now() + (maxMinutes ?? 30) * 60000;
     setListening(paths, threadId, true);
     try {
-      while (!extra.signal.aborted && Date.now() < deadline) {
+      for (let checked = 0; !extra.signal.aborted && Date.now() < deadline;) {
         const messages = claimWait(paths, threadId);
         if (messages.length) return { content: [
           { type: 'text' as const, text: JSON.stringify({ messages: messages.length, next: `The person cannot see these messages in this chat: first tell them in one or two sentences, in their language, what the other chat sent. Then handle them, answer with send_message where one asks for it, and call ${waitTool} again unless the collaboration has ended.` }) },
           ...messages.map(message => ({ type: 'text' as const, text: message.text })) ] };
+        // Nothing tells a waiting chat that the other chat or the person closed the collaboration, so the wait looks:
+        // once the collaboration it saw running is no longer running, there is nothing left to wait for.
+        if (Date.now() - checked >= 1000) {
+          checked = Date.now();
+          const running = own.desktopRuns.activeFor({ provider: 'codex', sessionId: threadId }), watched = watchedRun(paths, threadId);
+          if (running) { if (running !== watched) watchedRun(paths, threadId, running); }
+          else if (watched) {
+            watchedRun(paths, threadId, null);
+            let state = 'ended';
+            try { state = own.desktopRuns.status(watched, { provider: 'codex', sessionId: threadId }).state; } catch { /* Its record is enough to stop. */ }
+            return result({ messages: [], ended: { runId: watched, state },
+              next: `The collaboration is over (${state}), so this chat stops listening. Tell the person in their language that it ended and give them the result, reading ${tools.status} for it if needed, then end your turn. Call ${waitTool} again only if a new collaboration starts.` });
+          }
+        }
         await Bun.sleep(300);
       }
       return result({ messages: [], next: `Nothing arrived yet. Call ${waitTool} again to keep listening, unless the collaboration has ended or the person asked for something else.` });

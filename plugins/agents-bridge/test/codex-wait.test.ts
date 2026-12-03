@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Bridge } from '../src/bridge';
-import { claimWait, enqueueWait, ipcAvailable, listening, readThread, setListening, waitInputs, watchThread, waitPaths } from '../src/codex-wait';
+import { claimWait, enqueueWait, ipcAvailable, listening, readThread, setListening, waitInputs, watchThread, waitPaths, watchedRun } from '../src/codex-wait';
+import { Database } from 'bun:sqlite';
 import { codexDelivery, deliverToDesktop, readDesktopInfo } from '../src/desktop';
 import { codexEntrypoint, stateFolder, waitTool } from '../src/names';
 import { peers } from '../src/claude';
@@ -130,6 +131,22 @@ test('the wait tool starts the chat’s receiver if none runs and returns what w
     expect(got.slice(1)).toEqual(['hello from Claude']);
     expect(listening(h.paths, h.threadId)).toBe(false);
     expect(waitInputs(h.paths, h.threadId).consumed).toEqual([{ id: inputId, clientId: inputId }]);
+    // A wait that saw a collaboration running ends when that collaboration does, instead of holding the chat until its time is up.
+    const runId = randomUUID(), runs = new Database(join(h.stateDir, 'collaborations.sqlite'));
+    try {
+      runs.run("INSERT INTO desktop_runs VALUES(?,?,?,?,'active','{}',1,'{}','{}','[]',NULL,0,0,NULL,0,NULL,?,NULL)", [runId, 'claude:' + randomUUID(), randomUUID(), 'hash', Date.now()]);
+      runs.run('INSERT INTO desktop_claims VALUES(?,?)', [h.threadId, runId]);
+      const open = client.callTool({ name: waitTool, arguments: { maxMinutes: 1 }, _meta: meta });
+      const seen = Date.now() + 10000;
+      while (watchedRun(h.paths, h.threadId) !== runId && Date.now() < seen) await Bun.sleep(50);
+      expect(watchedRun(h.paths, h.threadId)).toBe(runId);
+      runs.run("UPDATE desktop_runs SET state='completed' WHERE id=?", [runId]);
+      runs.run('DELETE FROM desktop_claims WHERE run_id=?', [runId]);
+      const over = JSON.parse(texts(await open)[0]!);
+      expect(over).toMatchObject({ messages: [], ended: { runId } });
+      expect(over.next).toContain('stops listening');
+      expect(watchedRun(h.paths, h.threadId)).toBeNull();
+    } finally { runs.close(); }
   } finally {
     await client.close();
     h.close();
