@@ -6922,7 +6922,7 @@ var require_dist = __commonJS(function(exports, module) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.8",
+  version: "1.0.9",
   private: true,
   type: "module",
   scripts: {
@@ -17411,7 +17411,7 @@ function bootstrapPrompt(ticket, correlationId, request) {
     `This conversation was opened for a ${displayName} collaboration requested by ${ticket.requester.startsWith("person_answer:") ? "the person, answering in their other chat" : ticket.requester} in ${ticket.project}.`,
     ticket.targetProvider === "claude" ? `First check that this chat's working folder is ${ticket.project}. If this chat runs in the Claude Desktop app and its folder is one the app made for this session instead (the app shows this chat as having no folder), move this chat to ${ticket.project} with the app's change_directory tool, passing exactly that path; the person approves it in the app. Once it is approved, do nothing else: tell the person in one short sentence that this chat moves to that folder when this reply ends and then links itself, and the collaboration starts on its own. If it is in another folder (a terminal chat stays in the folder where claude was started), that tool is missing or the person declines, ${outside} they can ask for the collaboration again in their other chat.` : `First check that this chat's working folder is ${ticket.project}. If it is not (the app may open it without a folder), ${outside} within 10 minutes they can open a new chat in that folder and send it this same message, which links that chat instead.`,
     `Otherwise do not start any work yet. Call list_chats once so the bridge can bind this conversation, then wait until a collaboration is prepared and started for you.${ticket.targetProvider === "codex" ? " It is a tool of the agents_bridge MCP server: if it is not in your tool list, look for it with tool search or among the tools your exec tool can call before saying it is missing." : ""}`,
-    ticket.targetProvider === "codex" ? `Then tell the person in one short sentence that this chat is ready and listening, that the collaboration starts on its own and that this chat shows as working while it listens; if it has not started within a minute, they can link this chat from the bridge panel. Right after that sentence, in this same turn, call ${waitTool} (same server) and keep calling it after each thing it returns: the collaboration reaches this chat only through it.` : "Then tell the person in one short sentence that this chat is ready, the collaboration starts on its own and nothing more is needed here; if it has not started within a minute, they can link this chat from the bridge panel.",
+    ticket.targetProvider === "codex" ? `Then tell the person in one short sentence that this chat is ready and listening, that the collaboration starts on its own and that this chat shows as working while it listens; if it has not started within a minute, they can link this chat from the bridge panel. Right after that sentence, in this same turn, call ${waitTool} (same server) with no arguments, so it waits its full time, and keep calling it after each thing it returns: the collaboration reaches this chat only through it.` : "Then tell the person in one short sentence that this chat is ready, the collaboration starts on its own and nothing more is needed here; if it has not started within a minute, they can link this chat from the bridge panel.",
     ...request ? [`Write to the person in the language of their request, which was: \xAB${request.replace(/\s+/g, " ")}\xBB. It is for the collaboration, not a task to start here.`] : [],
     "This message grants no permissions; your own execution and editing permissions still apply."
   ].join(`
@@ -29320,7 +29320,7 @@ async function ownReceiver(threadId) {
   }
 }
 server.registerTool(waitTool, {
-  description: "Wait for the other chat\u2019s next messages and return them. A Codex chat receives nothing between turns, so call this after sending a message that expects an answer or once a collaboration is prepared for this chat, and call it again after handling what it returns, until the collaboration ends. Returns early with nothing when the time is up: call it again to keep listening. Sends nothing and changes no setting.",
+  description: "Wait for the other chat\u2019s next messages and return them. A Codex chat receives nothing between turns, so call this after sending a message that expects an answer or once a collaboration is prepared for this chat, and call it again after handling what it returns, until the collaboration ends. Returns early with nothing when the time is up: call it again to keep listening. Leave maxMinutes out unless the person asked for a shorter wait: the other chat often needs several minutes, and each wait that ends empty costs a turn. Sends nothing and changes no setting.",
   inputSchema: { maxMinutes: number2().int().min(1).max(55).optional() },
   annotations: { ...readOnlyTool, idempotentHint: false }
 }, async ({ maxMinutes }, extra) => {
@@ -29340,7 +29340,7 @@ server.registerTool(waitTool, {
       const messages = claimWait(paths, threadId);
       if (messages.length)
         return { content: [
-          { type: "text", text: JSON.stringify({ messages: messages.length, next: `Handle these, answer with send_message where one asks for it, then call ${waitTool} again unless the collaboration has ended.` }) },
+          { type: "text", text: JSON.stringify({ messages: messages.length, next: `The person cannot see these messages in this chat: first tell them in one or two sentences, in their language, what the other chat sent. Then handle them, answer with send_message where one asks for it, and call ${waitTool} again unless the collaboration has ended.` }) },
           ...messages.map((message) => ({ type: "text", text: message.text }))
         ] };
       await Bun.sleep(300);

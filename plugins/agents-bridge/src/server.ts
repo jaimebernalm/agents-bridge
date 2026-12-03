@@ -112,7 +112,7 @@ async function ownReceiver(threadId: string) {
 
 // The wait holds this chat's turn open, which is the only way a message from outside can enter it. It ends when
 // something arrives, when the time is up, or when the person stops the turn; what is not yet handed over stays queued.
-server.registerTool(waitTool, { description: 'Wait for the other chat’s next messages and return them. A Codex chat receives nothing between turns, so call this after sending a message that expects an answer or once a collaboration is prepared for this chat, and call it again after handling what it returns, until the collaboration ends. Returns early with nothing when the time is up: call it again to keep listening. Sends nothing and changes no setting.',
+server.registerTool(waitTool, { description: 'Wait for the other chat’s next messages and return them. A Codex chat receives nothing between turns, so call this after sending a message that expects an answer or once a collaboration is prepared for this chat, and call it again after handling what it returns, until the collaboration ends. Returns early with nothing when the time is up: call it again to keep listening. Leave maxMinutes out unless the person asked for a shorter wait: the other chat often needs several minutes, and each wait that ends empty costs a turn. Sends nothing and changes no setting.',
   inputSchema: { maxMinutes: z.number().int().min(1).max(55).optional() }, annotations: { ...readOnlyTool, idempotentHint: false } },
   async ({ maxMinutes }, extra) => {
     const threadId = callerThread(extra._meta);
@@ -126,7 +126,7 @@ server.registerTool(waitTool, { description: 'Wait for the other chat’s next m
       while (!extra.signal.aborted && Date.now() < deadline) {
         const messages = claimWait(paths, threadId);
         if (messages.length) return { content: [
-          { type: 'text' as const, text: JSON.stringify({ messages: messages.length, next: `Handle these, answer with send_message where one asks for it, then call ${waitTool} again unless the collaboration has ended.` }) },
+          { type: 'text' as const, text: JSON.stringify({ messages: messages.length, next: `The person cannot see these messages in this chat: first tell them in one or two sentences, in their language, what the other chat sent. Then handle them, answer with send_message where one asks for it, and call ${waitTool} again unless the collaboration has ended.` }) },
           ...messages.map(message => ({ type: 'text' as const, text: message.text })) ] };
         await Bun.sleep(300);
       }

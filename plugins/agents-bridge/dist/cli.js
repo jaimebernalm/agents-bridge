@@ -6638,7 +6638,7 @@ function serializeFrame(frame) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.8",
+  version: "1.0.9",
   private: true,
   type: "module",
   scripts: {
