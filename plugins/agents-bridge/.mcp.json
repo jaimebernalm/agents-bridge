@@ -5,6 +5,7 @@
       "args": ["./scripts/run-bun.sh", "./dist/server.js"],
       "cwd": ".",
       "required": false,
+      "omit_tools_from": ["deferred", "code_mode"],
       "env_vars": ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "PATH", "HOME"]
     }
   }

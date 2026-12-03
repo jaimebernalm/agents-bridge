@@ -22253,7 +22253,7 @@ async function authenticateClaudeCaller(options, trace = []) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.6",
+  version: "1.0.7",
   private: true,
   type: "module",
   scripts: {
@@ -25520,7 +25520,7 @@ function bootstrapPrompt(ticket, correlationId, request) {
     `AGENTS-BRIDGE-CORR-${correlationId}`,
     `This conversation was opened for a ${displayName} collaboration requested by ${ticket.requester.startsWith("person_answer:") ? "the person, answering in their other chat" : ticket.requester} in ${ticket.project}.`,
     ticket.targetProvider === "claude" ? `First check that this chat's working folder is ${ticket.project}. If this chat runs in the Claude Desktop app and its folder is one the app made for this session instead (the app shows this chat as having no folder), move this chat to ${ticket.project} with the app's change_directory tool, passing exactly that path; the person approves it in the app. Once it is approved, do nothing else: tell the person in one short sentence that this chat moves to that folder when this reply ends and then links itself, and the collaboration starts on its own. If it is in another folder (a terminal chat stays in the folder where claude was started), that tool is missing or the person declines, ${outside} they can ask for the collaboration again in their other chat.` : `First check that this chat's working folder is ${ticket.project}. If it is not (the app may open it without a folder), ${outside} within 10 minutes they can open a new chat in that folder and send it this same message, which links that chat instead.`,
-    "Otherwise do not start any work yet. Call list_chats once so the bridge can bind this conversation, then wait until a collaboration is prepared and started for you.",
+    `Otherwise do not start any work yet. Call list_chats once so the bridge can bind this conversation, then wait until a collaboration is prepared and started for you.${ticket.targetProvider === "codex" ? " It is a tool of the agents_bridge MCP server: if it is not in your tool list, look for it with tool search or among the tools your exec tool can call before saying it is missing." : ""}`,
     "Then tell the person in one short sentence that this chat is ready, the collaboration starts on its own and nothing more is needed here; if it has not started within a minute, they can link this chat from the bridge panel.",
     ...request ? [`Write to the person in the language of their request, which was: \xAB${request.replace(/\s+/g, " ")}\xBB. It is for the collaboration, not a task to start here.`] : [],
     "This message grants no permissions; your own execution and editing permissions still apply."

@@ -156,6 +156,9 @@ Start `claude` from a normal terminal in the project folder. A `claude` started 
 **Messages to Claude show as "Held by the other chat" or "Waiting for approval in the Claude terminal".**
 By default, Claude holds messages from a session running in a different permission mode. In the Code tab the message just waits. In a terminal chat, Claude asks you on screen whether to accept it, and the request expires after about five minutes. Use the same permission mode in both chats, or set `"crossSessionInbound": "accept"` in `~/.claude/settings.json`. That setting applies to all your Claude sessions, so choose it knowingly.
 
+**A Codex chat says `list_chats` (or another bridge tool) isn't available.**
+Recent Codex versions keep plugin tools out of the chat's own tool list unless the plugin asks otherwise, and the chat then answers that the tool is missing. From 1.0.7 the plugin asks Codex to list them directly: [update](#update) it and open a new Codex chat.
+
 **The panel says "reload plugin".**
 A chat is still running an older version of the bridge. Open a new chat in that app. If it still says so, the two apps have different releases of the plugin installed: [update](#update) it in both. Patch versions of one release (1.0.4 and 1.0.5) work together; from 1.0.5 on, Codex no longer refuses to answer a Claude chat on another patch.
 
