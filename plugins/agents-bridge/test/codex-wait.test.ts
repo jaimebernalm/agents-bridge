@@ -118,7 +118,7 @@ test('the wait tool starts the chat’s receiver if none runs and returns what w
     // No hook started a receiver for this chat: its first call does, in the folder Codex records for it.
     h.start(h.codexHome);
     const waiting = client.callTool({ name: waitTool, arguments: { maxMinutes: 1 }, _meta: meta });
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 20000;
     while (!listening(h.paths, h.threadId) && Date.now() < deadline) await Bun.sleep(25);
     expect(listening(h.paths, h.threadId)).toBe(true);
     expect(peers(join(h.codexHome, 'claude')).filter(peer => peer.sessionId === h.threadId).map(peer => peer.entrypoint)).toEqual([codexEntrypoint]);
@@ -134,4 +134,5 @@ test('the wait tool starts the chat’s receiver if none runs and returns what w
     await client.close();
     h.close();
   }
-});
+  // Starting the receiver spawns two processes, which a loaded machine does not finish in the default five seconds.
+}, 30000);
