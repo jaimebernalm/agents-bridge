@@ -40,7 +40,7 @@ async function runReceiver() {
   process.once('SIGINT', () => { void close(); });
   process.once('disconnect', () => { if (!ready) void close(); });
   try {
-    unwatch = await watchDesktop(ipcPath, event.session_id, state => bridge.updateRuntime(state), () => { void close(); }, event.cwd);
+    unwatch = await watchDesktop(ipcPath, event.session_id, state => bridge.updateRuntime(state), () => { void close(); }, event.cwd, stateDir);
     const livePeer = peers(configDir)[0];
     let directory = livePeer ? dirname(livePeer.messagingSocketPath)
       : join(process.env.XDG_RUNTIME_DIR ?? process.env.CLAUDE_CODE_TMPDIR ?? '/tmp', 'cc-socks');
@@ -92,7 +92,7 @@ async function runHook() {
       const active = receiver();
       if (active) {
         if (!active.procStart || await processStart(active.pid) !== active.procStart) throw new Error('Receiver process identity changed');
-        const native = await readDesktopInfo(ipcPath, event.session_id);
+        const native = await readDesktopInfo(ipcPath, event.session_id, stateDir);
         if (realpathSync(active.cwd) !== realpathSync(event.cwd) || realpathSync(native.project) !== realpathSync(event.cwd)) {
           throw new Error('Codex project mismatch; existing receiver was not changed');
         }

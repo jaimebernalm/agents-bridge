@@ -11,7 +11,8 @@ import { z } from 'zod';
 import { Bridge } from '../src/bridge';
 import { peers, peerAddress } from '../src/claude';
 import { version } from '../src/version';
-import { questionTestTool, tools } from '../src/names';
+import { questionTestTool, tools, waitTool } from '../src/names';
+import { claimWait } from '../src/codex-wait';
 import { Database } from 'bun:sqlite';
 
 test('the Codex server lists its tools, binds state to caller metadata and rejects a different task', async () => {
@@ -25,7 +26,7 @@ test('the Codex server lists its tools, binds state to caller metadata and rejec
     // The same collaboration tools as Claude, plus Codex's own receiver tools.
     const listed = (await client.listTools()).tools;
     expect(listed.map(tool => tool.name).sort())
-      .toEqual(['connect_this_chat', 'diagnose', 'session_start', questionTestTool, ...Object.values(tools)].sort());
+      .toEqual(['connect_this_chat', 'diagnose', 'session_start', questionTestTool, waitTool, ...Object.values(tools)].sort());
     // Every tool declares all four hints, as directories such as OpenAI's require; none reaches beyond this computer.
     for (const tool of listed) {
       for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const) expect(typeof tool.annotations?.[hint]).toBe('boolean');
@@ -33,7 +34,7 @@ test('the Codex server lists its tools, binds state to caller metadata and rejec
       if (tool.annotations?.readOnlyHint) expect(tool.annotations.destructiveHint).toBe(false);
     }
     expect(listed.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name).sort())
-      .toEqual(['diagnose', tools.discover, tools.preflight, tools.status, tools.export, tools.ticket_status].sort());
+      .toEqual(['diagnose', waitTool, tools.discover, tools.preflight, tools.status, tools.export, tools.ticket_status].sort());
     expect(listed.filter(tool => tool.annotations?.destructiveHint).map(tool => tool.name).sort()).toEqual([tools.confirm, tools.control].sort());
     // Without caller metadata no tool can tell which Codex task is asking.
     const missing = await client.callTool({ name: 'diagnose', arguments: { cwd: root } });
@@ -139,8 +140,9 @@ test('registered peers can initiate contact; unknown senders and wrong targets a
     await transmit(randomUUID(), `uds:${peerPath}`, randomUUID());
     await transmit(messageId);
     const deadline = Date.now() + 2000;
-    while (bridge.status().messages[0]?.status !== 'unknown' && Date.now() < deadline) await Bun.sleep(10);
-    expect(bridge.status().messages[0]?.status).toBe('unknown');
+    // This Codex app has no IPC, so the message waits for the chat's next wait call instead of starting a turn.
+    while (bridge.status().messages[0]?.status !== 'queued' && Date.now() < deadline) await Bun.sleep(10);
+    expect(bridge.status().messages[0]?.status).toBe('queued');
     await transmit(messageId);
     await bridge.close();
     bridge = new Bridge(threadId, configDir, stateDir, join(root, 'unavailable.sock'));
@@ -148,8 +150,16 @@ test('registered peers can initiate contact; unknown senders and wrong targets a
     await transmit(messageId);
     const state = bridge.status();
     expect(state.messages).toHaveLength(1);
-    expect(state.messages[0]).toMatchObject({ id: messageId, status: 'unknown', turn_id: null });
+    expect(state.messages[0]).toMatchObject({ id: messageId, status: 'queued', turn_id: null });
     expect(state.replyAddress).not.toBeNull();
+    // The chat's wait call takes it once, and the receiver then records that the chat has it.
+    const taken = claimWait({ codexHome: root, stateDir }, threadId);
+    expect(taken).toHaveLength(1);
+    expect(taken[0]!.text).toContain('test payload');
+    expect(claimWait({ codexHome: root, stateDir }, threadId)).toEqual([]);
+    const consumed = Date.now() + 4000;
+    while (bridge.status().messages[0]?.status !== 'consumed' && Date.now() < consumed) await Bun.sleep(25);
+    expect(bridge.status()).toMatchObject({ unreadCount: 0, messages: [{ id: messageId, status: 'consumed' }] });
     writeFileSync(join(configDir, 'sessions', `${process.ppid}.json`), JSON.stringify({
       pid: process.ppid, sessionId, messagingSocketPath: peerPath, cwd: root, peerProtocol: 1,
       procStart: 'a previous process with this PID',

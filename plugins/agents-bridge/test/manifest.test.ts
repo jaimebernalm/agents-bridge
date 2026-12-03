@@ -24,10 +24,12 @@ test('the Codex manifest points at logo files that exist', () => {
 });
 
 test('the hooks run servers and bundles that exist', () => {
-  const mcp = z.object({ mcpServers: z.record(z.string(), z.object({ args: z.array(z.string()), omit_tools_from: z.array(z.string()) })) }).parse(read(join(plugin, '.mcp.json')));
+  const mcp = z.object({ mcpServers: z.record(z.string(), z.object({ args: z.array(z.string()), omit_tools_from: z.array(z.string()), tool_timeout_sec: z.number() })) }).parse(read(join(plugin, '.mcp.json')));
   // Codex otherwise defers MCP tools behind tool search or its exec tool, and a chat told to call list_chats answers
   // that it has no such tool. Omitting both surfaces keeps the bridge's tools in the model's own tool list.
   expect(mcp.mcpServers.agents_bridge!.omit_tools_from).toEqual(['deferred', 'code_mode']);
+  // A Codex chat receives messages inside one long wait call (55 minutes at most), which Codex's default tool timeout would cut.
+  expect(mcp.mcpServers.agents_bridge!.tool_timeout_sec).toBeGreaterThan(55 * 60);
   const hooks = JSON.stringify(read(join(plugin, 'hooks/hooks.json')));
   for (const [name, server] of Object.entries(mcp.mcpServers)) {
     for (const arg of server.args.filter(arg => arg.startsWith('./'))) expect(existsSync(join(plugin, arg))).toBe(true);

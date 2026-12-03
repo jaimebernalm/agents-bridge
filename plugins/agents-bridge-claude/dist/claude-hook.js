@@ -6216,6 +6216,7 @@ var tools = {
   ticket_outcome: "report_new_chat",
   panel_command: "apply_panel_action"
 };
+var waitTool = "wait_for_messages";
 var diagnoseTool = "diagnose";
 var questionTestTool = "test_question";
 function serverInstructions(appNote) {

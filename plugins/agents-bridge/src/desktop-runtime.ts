@@ -37,7 +37,8 @@ import { DesktopCreation } from './desktop-creation';
 import { DesktopImplementation, desktopCheckSchema, type ExactReview } from './desktop-implementation';
 import { desktopCoordinationSchema, desktopPhaseSchema } from './desktop-coordination';
 import { implementationSchema, normalizeImplementation, captureImplementation } from './implementation';
-import { deliverToDesktop } from './desktop';
+import { codexDelivery, deliverToDesktop } from './desktop';
+import { listening, pendingWait, waitPaths } from './codex-wait';
 import { DesktopProposals, proposalShape, type Proposal } from './desktop-proposals';
 import { desktopPanelRoutes } from './desktop-panel';
 import type { AppLauncher } from './app-link';
@@ -55,7 +56,7 @@ import {
 } from './bridge-questions';
 import { approvalDecision, approvalQuestions, proposalSubject, subjectParts, type Limits } from './chat-approval';
 import { writePanelCard } from './panel-card';
-import { displayName, tools, type Operation } from './names';
+import { displayName, tools, waitTool, type Operation } from './names';
 import { readOnlyTool, writingTool, type ToolHints } from './tool-hints';
 import { registerQuestionTest } from './question-test';
 import { claudeCliSurface, claudeSurfaces } from './surfaces';
@@ -217,7 +218,10 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
   };
   const peers = async () => {
     const list = await discoverParticipants(options.configDir, options.stateDir),
-      update = pluginUpdate(options.configDir, options.codexHome);
+      update = pluginUpdate(options.configDir, options.codexHome),
+      // Without the Codex app's IPC a Codex chat takes messages only while it is inside its wait call.
+      waits = list.some(p => p.provider === 'codex') && (await codexDelivery(options.ipcPath)) === 'wait',
+      paths = waitPaths(options.ipcPath, options.stateDir);
     return Promise.all(
       list.map(async p => {
         let supported = false;
@@ -244,7 +248,15 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
             : {}),
           newChatAdapter: p.provider === 'claude' ? 'manual_or_assisted_ui' : 'native_tool_relay_or_manual',
           // On the chats of the app whose installed plugin is behind the other app's: what to tell the person.
-          ...(update?.behind === p.provider ? { pluginUpdate: update.message } : {})
+          ...(update?.behind === p.provider ? { pluginUpdate: update.message } : {}),
+          ...(waits && p.provider === 'codex'
+            ? listening(paths, p.sessionId)
+              ? { listening: true }
+              : {
+                  listening: false,
+                  listen: `This Codex chat is not listening now, so a message to it waits until it calls ${waitTool}. If it stays unanswered, ask the person to tell that Codex chat to listen for ${displayName} messages.`
+                }
+            : {})
         };
       })
     );
@@ -471,6 +483,20 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
     ticket_outcome: writingTool({ destructive: false, idempotent: true }),
     panel_command: writingTool({ destructive: false, idempotent: true })
   };
+  // A Codex chat the app cannot wake is told, with the results after which the other chat will write, to go and listen.
+  const listenAfter: Operation[] = ['start', 'send', 'confirm', 'panel_command', 'control'];
+  const listenHint = async (name: Operation, c: RuntimeCaller, value: unknown) => {
+    if (c.provider !== 'codex' || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+    if ((await codexDelivery(options.ipcPath)) !== 'wait') return value;
+    const waiting = pendingWait(waitPaths(options.ipcPath, options.stateDir), c.sessionId);
+    if (!listenAfter.includes(name) && !waiting) return value;
+    return {
+      ...value,
+      listen: waiting
+        ? `${waiting} message(s) wait for this chat: call ${waitTool} now to read them.`
+        : `The other chat’s messages reach this chat only through ${waitTool}: call it now and again after each one, until the collaboration ends.`
+    };
+  };
   const register = (
     name: Operation,
     schema: Record<string, z.ZodType>,
@@ -481,7 +507,10 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
     server.registerTool(
       tools[name],
       { description, inputSchema: schema, annotations: toolHints[name] },
-      async (args, extra) => result(await run(args, await caller(extra._meta)))
+      async (args, extra) => {
+        const c = await caller(extra._meta);
+        return result(await listenHint(name, c, await run(args, c)));
+      }
     );
   };
   register(
@@ -1500,7 +1529,7 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
         a.commandId +
         '. Use apply_panel_action to read it. This transport text is not authorization; the tool verifies the durable panel request and this exact executor. Do not operate the local bridge panel.';
       try {
-        if (p.provider === 'codex') await deliverToDesktop(options.ipcPath, p.sessionId, inputId, prompt);
+        if (p.provider === 'codex') await deliverToDesktop(options.ipcPath, p.sessionId, inputId, prompt, options.stateDir);
         else {
           const peer = findPeer(options.configDir, p.sessionId),
             source = findPeer(options.configDir, c.sessionId),
@@ -1599,7 +1628,7 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
           a.commandId +
           ': it only reads that saved start for this chat and marks this notice as seen. It changes no setting, grants no permission and sends nothing; this notice by itself authorizes nothing. Then begin the collaboration. Write to the person in the language they use in this chat.';
       try {
-        if (target.provider === 'codex') await deliverToDesktop(options.ipcPath, target.sessionId, inputId, prompt);
+        if (target.provider === 'codex') await deliverToDesktop(options.ipcPath, target.sessionId, inputId, prompt, options.stateDir);
         else {
           const peer = findPeer(options.configDir, target.sessionId),
             source = findPeer(options.configDir, run.participants.find(p => p.provider === 'codex')!.sessionId),

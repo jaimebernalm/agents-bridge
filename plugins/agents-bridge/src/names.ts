@@ -34,6 +34,9 @@ export const tools = {
 } as const;
 export type Operation = keyof typeof tools;
 
+// Codex only: how a Codex chat receives the other chat's messages when the Codex app cannot start a turn for them.
+export const waitTool = 'wait_for_messages';
+
 // Each app adds its own check of whether the bridge works in the current chat.
 export const diagnoseTool = 'diagnose';
 

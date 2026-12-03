@@ -2,7 +2,7 @@
 // src/hook.ts
 import { spawn } from "child_process";
 import { homedir } from "os";
-import { dirname as dirname2, isAbsolute as isAbsolute2, join as join10 } from "path";
+import { dirname as dirname3, isAbsolute as isAbsolute2, join as join12 } from "path";
 import { mkdirSync as mkdirSync6, realpathSync as realpathSync7 } from "fs";
 
 // node_modules/zod/v4/core/util.js
@@ -6150,9 +6150,9 @@ function preprocess(fn, schema) {
   });
 }
 // src/bridge.ts
-import { Database as Database5 } from "bun:sqlite";
+import { Database as Database6 } from "bun:sqlite";
 import { mkdirSync as mkdirSync4, chmodSync as chmodSync6 } from "fs";
-import { join as join8 } from "path";
+import { join as join10 } from "path";
 import { createHmac, randomBytes as randomBytes2, randomUUID as randomUUID6 } from "crypto";
 
 // src/claude.ts
@@ -6254,6 +6254,7 @@ var tools = {
   ticket_outcome: "report_new_chat",
   panel_command: "apply_panel_action"
 };
+var waitTool = "wait_for_messages";
 var diagnoseTool = "diagnose";
 var questionTestTool = "test_question";
 function serverInstructions(appNote) {
@@ -6638,7 +6639,7 @@ function serializeFrame(frame) {
 }
 
 // src/desktop.ts
-import net2 from "net";
+import net3 from "net";
 import { once as once2 } from "events";
 import { randomUUID as randomUUID2 } from "crypto";
 import { realpathSync as realpathSync2 } from "fs";
@@ -6897,6 +6898,336 @@ async function compareProjects(first, second, policy, base) {
   };
 }
 
+// src/codex-wait.ts
+import { Database } from "bun:sqlite";
+import { closeSync as closeSync3, existsSync as existsSync2, fstatSync as fstatSync2, lstatSync as lstatSync2, openSync as openSync3, readSync as readSync2 } from "fs";
+import net2 from "net";
+import { dirname as dirname2, join as join3 } from "path";
+
+// src/codex-rollout.ts
+import { closeSync as closeSync2, existsSync, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync2, readSync } from "fs";
+import { join as join2 } from "path";
+var day = (time) => {
+  const d = new Date(time);
+  return [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")];
+};
+var head = (path, limit = 512 * 1024) => {
+  const fd = openSync2(path, "r");
+  try {
+    const buffer = Buffer.alloc(limit), read = readSync(fd, buffer, 0, limit, 0);
+    return buffer.subarray(0, read).toString("utf8");
+  } finally {
+    closeSync2(fd);
+  }
+};
+function findCodexRollout(codexHome, threadId, since, now = Date.now()) {
+  for (let time = since - 86400000;time <= now + 86400000; time += 86400000) {
+    const directory = join2(codexHome, "sessions", ...day(time));
+    if (!existsSync(directory))
+      continue;
+    const file = readdirSync2(directory).find((name) => name.startsWith("rollout-") && name.endsWith(`-${threadId}.jsonl`));
+    if (file)
+      return join2(directory, file);
+  }
+  return null;
+}
+var chatRollouts = new Map;
+function findCodexChatRollout(codexHome, threadId, since, now = Date.now()) {
+  const key = codexHome + "\x00" + threadId, known = chatRollouts.get(key);
+  if (known && existsSync(known))
+    return known;
+  let found = findCodexRollout(codexHome, threadId, since, now);
+  const root = join2(codexHome, "sessions"), numbered = (directory) => {
+    try {
+      return readdirSync2(directory).filter((name) => /^\d+$/.test(name)).sort().reverse();
+    } catch {
+      return [];
+    }
+  };
+  search:
+    if (!found)
+      for (const year of numbered(root))
+        for (const month of numbered(join2(root, year)))
+          for (const date of numbered(join2(root, year, month))) {
+            const directory = join2(root, year, month, date);
+            let file;
+            try {
+              file = readdirSync2(directory).find((name) => name.startsWith("rollout-") && name.endsWith(`-${threadId}.jsonl`));
+            } catch {
+              continue;
+            }
+            if (file) {
+              found = join2(directory, file);
+              break search;
+            }
+          }
+  if (found)
+    chatRollouts.set(key, found);
+  return found;
+}
+function codexThreadTitle(codexHome, threadId) {
+  let text;
+  try {
+    text = readFileSync2(join2(codexHome, "session_index.jsonl"), "utf8");
+  } catch {
+    return null;
+  }
+  let title = null;
+  for (const line of text.split(`
+`)) {
+    if (!line.includes(threadId))
+      continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry.id === threadId && typeof entry.thread_name === "string" && entry.thread_name.trim())
+        title = entry.thread_name.trim();
+    } catch {}
+  }
+  return title;
+}
+function codexRolloutReceipt(codexHome, threadId, correlationId, since) {
+  const path = findCodexRollout(codexHome, threadId, since);
+  if (!path)
+    return null;
+  let meta, firstTrigger, parent = null;
+  const messages = [];
+  for (const line of head(path).split(`
+`)) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const payload = entry.payload ?? {};
+    if (entry.type === "session_meta" && !meta)
+      meta = payload;
+    else if (payload.type === "task_started" && firstTrigger === undefined) {
+      firstTrigger = payload.turn_attribution?.turn_trigger;
+      parent = payload.turn_attribution?.parent_turn_id ?? null;
+    } else if (payload.type === "item_completed" && payload.item?.type === "UserMessage")
+      messages.push((payload.item.content ?? []).filter((c) => c?.type === "text").map((c) => String(c.text)).join(""));
+    if (messages.length)
+      break;
+  }
+  const marker = `AGENTS-BRIDGE-CORR-${correlationId}`, first = messages[0];
+  if (!meta || meta.id !== threadId || !meta.cwd || !first)
+    return null;
+  if (firstTrigger !== "composer" || parent !== null)
+    return null;
+  if (first !== marker && !first.startsWith(marker + `
+`))
+    return null;
+  const at = Date.parse(meta.timestamp ?? "");
+  if (!Number.isFinite(at))
+    return null;
+  return { correlationId, sessionId: threadId, cwd: meta.cwd, priorUserTurns: 0, at };
+}
+
+// src/codex-wait.ts
+function waitPaths(ipcPath, stateDir) {
+  const codexHome = dirname2(dirname2(ipcPath));
+  return { codexHome, stateDir: stateDir ?? join3(codexHome, "plugin-state", stateFolder) };
+}
+async function ipcAvailable(path) {
+  try {
+    lstatSync2(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR"))
+      return false;
+    return true;
+  }
+  return new Promise((resolve) => {
+    const socket = net2.createConnection(path);
+    const done = (value) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(true), 2000);
+    socket.once("connect", () => done(true));
+    socket.once("error", (error) => done(!(("code" in error) && (error.code === "ECONNREFUSED" || error.code === "ENOENT"))));
+  });
+}
+function open2(stateDir, threadId) {
+  const path = join3(stateDir, `${uuid3.parse(threadId)}.sqlite`);
+  if (!existsSync2(path))
+    throw new Error("This Codex chat has no bridge state yet; it must call a bridge tool first");
+  const db = new Database(path, { strict: true });
+  db.exec(`PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS wait_queue (
+      input_id TEXT PRIMARY KEY, text TEXT NOT NULL, created_at INTEGER NOT NULL, claimed_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS wait_listener (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), pid INTEGER NOT NULL, since INTEGER NOT NULL
+    );`);
+  return db;
+}
+function use(stateDir, threadId, run) {
+  const db = open2(stateDir, threadId);
+  try {
+    return run(db);
+  } finally {
+    db.close();
+  }
+}
+function enqueueWait(paths, threadId, inputId, text) {
+  uuid3.parse(inputId);
+  use(paths.stateDir, threadId, (db) => db.run("INSERT OR IGNORE INTO wait_queue VALUES (?,?,?,NULL)", [inputId, text, Date.now()]));
+  return { status: "queued", turnId: null };
+}
+function claimWait(paths, threadId) {
+  return use(paths.stateDir, threadId, (db) => db.transaction(() => {
+    const rows = db.query("SELECT input_id,text FROM wait_queue WHERE claimed_at IS NULL ORDER BY created_at,rowid").all();
+    if (rows.length)
+      db.run("UPDATE wait_queue SET claimed_at=? WHERE claimed_at IS NULL", [Date.now()]);
+    return rows.map((row) => ({ inputId: row.input_id, text: row.text }));
+  }).immediate());
+}
+function pendingWait(paths, threadId) {
+  try {
+    return use(paths.stateDir, threadId, (db) => db.query("SELECT count(*) n FROM wait_queue WHERE claimed_at IS NULL").get().n);
+  } catch {
+    return 0;
+  }
+}
+function setListening(paths, threadId, listening) {
+  use(paths.stateDir, threadId, (db) => listening ? db.run("INSERT INTO wait_listener VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET pid=excluded.pid,since=excluded.since", [process.pid, Date.now()]) : db.run("DELETE FROM wait_listener WHERE singleton=1 AND pid=?", [process.pid]));
+}
+function listening(paths, threadId) {
+  try {
+    const row = use(paths.stateDir, threadId, (db) => db.query("SELECT pid FROM wait_listener WHERE singleton=1").get());
+    if (!row)
+      return false;
+    process.kill(row.pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+var slice = (path, from, length) => {
+  const fd = openSync3(path, "r");
+  try {
+    const size = fstatSync2(fd).size, start = from < 0 ? Math.max(0, size + from) : Math.min(from, size);
+    const buffer = Buffer.alloc(Math.min(length, size - start));
+    return { text: buffer.subarray(0, readSync2(fd, buffer, 0, buffer.length, start)).toString("utf8"), whole: start === 0 && buffer.length === size };
+  } finally {
+    closeSync3(fd);
+  }
+};
+var entries = (text) => text.split(`
+`).flatMap((line) => {
+  try {
+    return [JSON.parse(line)];
+  } catch {
+    return [];
+  }
+});
+function mode(context) {
+  if (!context || typeof context.approval_policy === "undefined")
+    return "unknown";
+  if (context.approval_policy !== "never")
+    return "prompting";
+  const sandbox = context.sandbox_policy?.type, profile = context.permission_profile;
+  if (sandbox === "danger-full-access" || profile?.type === "disabled" || profile?.file_system?.type === "unrestricted")
+    return "bypass";
+  return sandbox || profile ? "prompting" : "unknown";
+}
+var remembered = new Map;
+function record2(codexHome, threadId) {
+  const path = findCodexChatRollout(codexHome, uuid3.parse(threadId), Date.now());
+  if (!path)
+    return null;
+  const known = remembered.get(path);
+  let status, context, lastUserAt = null, whole = false;
+  for (const length of known?.context ? [1 << 20] : [1 << 20, 1 << 26]) {
+    const tail = slice(path, -length, length);
+    whole = tail.whole;
+    for (const entry of entries(tail.text).toReversed()) {
+      const kind = entry.payload?.type;
+      if (status === undefined && kind === "task_started")
+        status = "busy";
+      else if (status === undefined && (kind === "task_complete" || kind === "turn_aborted"))
+        status = "idle";
+      if (!context && entry.type === "turn_context")
+        context = entry.payload;
+      if (lastUserAt === null && kind === "item_completed" && entry.payload?.item?.type === "UserMessage")
+        lastUserAt = Date.parse(entry.timestamp ?? "") || null;
+      if (status !== undefined && context && lastUserAt !== null)
+        break;
+    }
+    if (status !== undefined && context || whole)
+      break;
+  }
+  status ??= known?.status;
+  context ??= known?.context;
+  remembered.set(path, { status, context });
+  let project = context?.cwd;
+  if (typeof project !== "string") {
+    const meta = entries(slice(path, 0, 1 << 19).text).find((entry) => entry.type === "session_meta")?.payload;
+    if (meta?.id !== threadId)
+      return null;
+    project = meta.cwd;
+  }
+  if (typeof project !== "string" || !project)
+    return null;
+  return { project, status: status ?? "unknown", mode: mode(context), lastUserAt };
+}
+function readThread(paths, threadId) {
+  const found = record2(paths.codexHome, threadId);
+  if (!found)
+    throw new Error("Codex has no record of this chat yet");
+  return { project: found.project, runtime: { status: listening(paths, threadId) ? "idle" : found.status, mode: found.mode } };
+}
+async function awaitThread(paths, threadId, timeoutMs = 6000) {
+  for (const deadline = Date.now() + timeoutMs;; ) {
+    try {
+      return readThread(paths, threadId);
+    } catch (error) {
+      if (Date.now() >= deadline)
+        throw error;
+    }
+    await Bun.sleep(150);
+  }
+}
+function waitInputs(paths, threadId) {
+  let claimed;
+  try {
+    claimed = use(paths.stateDir, threadId, (db) => db.query("SELECT input_id,claimed_at FROM wait_queue WHERE claimed_at IS NOT NULL ORDER BY claimed_at,rowid").all());
+  } catch {
+    return { latest: undefined, consumed: [] };
+  }
+  const consumed = claimed.map((row) => ({ id: row.input_id, clientId: row.input_id }));
+  const found = record2(paths.codexHome, threadId);
+  if (!found)
+    return { latest: undefined, consumed };
+  const last = claimed.at(-1);
+  return { latest: last && (found.lastUserAt === null || last.claimed_at >= found.lastUserAt) ? consumed.at(-1) : null, consumed };
+}
+async function watchThread(paths, threadId, onState, onGone, ownerPid) {
+  let last = (await awaitThread(paths, threadId)).runtime;
+  onState(last);
+  const timer = setInterval(() => {
+    if (ownerPid) {
+      try {
+        process.kill(ownerPid, 0);
+      } catch {
+        clearInterval(timer);
+        onGone();
+        return;
+      }
+    }
+    try {
+      const next = readThread(paths, threadId).runtime;
+      if (next.status !== last.status || next.mode !== last.mode) {
+        last = next;
+        onState(next);
+      }
+    } catch {}
+  }, 1000);
+  return () => clearInterval(timer);
+}
+
 // src/desktop.ts
 var packetSchema = object({
   type: string2(),
@@ -6958,7 +7289,7 @@ class DesktopConnection {
   constructor(path, threadId, onDisconnect) {
     this.threadId = threadId;
     checkSocket(path);
-    this.socket = net2.createConnection(path);
+    this.socket = net3.createConnection(path);
     this.socket.on("data", (chunk) => this.read(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
     this.socket.on("error", (error) => this.fail(error));
     this.socket.on("close", () => {
@@ -7227,7 +7558,15 @@ class DesktopConnection {
     setTimeout(() => this.socket.destroy(), 250).unref();
   }
 }
-async function watchDesktop(path, threadId, onState, onDisconnect, expectedProject) {
+async function watchDesktop(path, threadId, onState, onDisconnect, expectedProject, stateDir) {
+  if (!await ipcAvailable(path)) {
+    const paths = waitPaths(path, stateDir), expected = expectedProject && projectDirectory(expectedProject);
+    if (expected && realpathSync2((await awaitThread(paths, threadId)).project) !== expected) {
+      throw new Error("Codex project mismatch; receiver was not registered");
+    }
+    const owner = Number(process.env.AGENTS_BRIDGE_OWNER_PID);
+    return watchThread(paths, threadId, onState, onDisconnect, Number.isInteger(owner) && owner > 0 ? owner : undefined);
+  }
   const connection = new DesktopConnection(path, threadId, onDisconnect);
   try {
     await connection.connect();
@@ -7242,9 +7581,14 @@ async function watchDesktop(path, threadId, onState, onDisconnect, expectedProje
     throw error;
   }
 }
-async function deliverToDesktop(path, threadId, messageId, text) {
+async function codexDelivery(path) {
+  return await ipcAvailable(path) ? "push" : "wait";
+}
+async function deliverToDesktop(path, threadId, messageId, text, stateDir) {
   uuid3.parse(threadId);
   uuid3.parse(messageId);
+  if (!await ipcAvailable(path))
+    return enqueueWait(waitPaths(path, stateDir), threadId, messageId, text);
   const connection = new DesktopConnection(path, threadId);
   try {
     await connection.connect();
@@ -7253,7 +7597,9 @@ async function deliverToDesktop(path, threadId, messageId, text) {
     connection.close();
   }
 }
-async function readDesktopRuntime(path, threadId) {
+async function readDesktopRuntime(path, threadId, stateDir) {
+  if (!await ipcAvailable(path))
+    return readThread(waitPaths(path, stateDir), threadId).runtime;
   const connection = new DesktopConnection(path, threadId);
   try {
     await connection.connect();
@@ -7262,7 +7608,9 @@ async function readDesktopRuntime(path, threadId) {
     connection.close();
   }
 }
-async function readDesktopInputs(path, threadId) {
+async function readDesktopInputs(path, threadId, stateDir) {
+  if (!await ipcAvailable(path))
+    return waitInputs(waitPaths(path, stateDir), threadId);
   const connection = new DesktopConnection(path, threadId);
   try {
     await connection.connect();
@@ -7271,8 +7619,12 @@ async function readDesktopInputs(path, threadId) {
     connection.close();
   }
 }
-async function readDesktopInfo(path, threadId) {
+async function readDesktopInfo(path, threadId, stateDir, recordWaitMs = 0) {
   uuid3.parse(threadId);
+  if (!await ipcAvailable(path)) {
+    const thread = await awaitThread(waitPaths(path, stateDir), threadId, recordWaitMs);
+    return { project: thread.project, streamVersion: 11, supportsUntrustedAppInput: true, runtime: thread.runtime };
+  }
   const connection = new DesktopConnection(path, threadId);
   try {
     await connection.connect();
@@ -7283,7 +7635,7 @@ async function readDesktopInfo(path, threadId) {
 }
 
 // src/outbound.ts
-import net3 from "net";
+import net4 from "net";
 import { once as once3 } from "events";
 import { chmodSync as chmodSync2 } from "fs";
 var requestSchema = union([
@@ -7317,7 +7669,7 @@ function readLine(socket) {
 }
 async function outboundServer(path, configDir, address, canWrite, onRequest) {
   const connections = new Set;
-  const server = net3.createServer((socket) => {
+  const server = net4.createServer((socket) => {
     connections.add(socket);
     socket.once("close", () => connections.delete(socket));
     socket.setTimeout(15000, () => socket.destroy());
@@ -7371,7 +7723,7 @@ async function refreshReceiver(path) {
 }
 async function requestReceiver(path, request) {
   checkSocket(path);
-  const socket = net3.createConnection(path);
+  const socket = net4.createConnection(path);
   socket.setTimeout(15000, () => socket.destroy());
   const response = readLine(socket);
   try {
@@ -7386,9 +7738,9 @@ async function requestReceiver(path, request) {
 }
 
 // src/desktop-runs.ts
-import { Database as Database4 } from "bun:sqlite";
-import { chmodSync as chmodSync5, existsSync as existsSync3, lstatSync as lstatSync4, mkdirSync as mkdirSync3, statSync as statSync4 } from "fs";
-import { join as join7 } from "path";
+import { Database as Database5 } from "bun:sqlite";
+import { chmodSync as chmodSync5, existsSync as existsSync5, lstatSync as lstatSync5, mkdirSync as mkdirSync3, statSync as statSync4 } from "fs";
+import { join as join9 } from "path";
 import { createHash as createHash7, randomBytes, randomUUID as randomUUID5 } from "crypto";
 
 // src/routines.ts
@@ -7425,18 +7777,18 @@ function formatWork(work, text) {
 }
 
 // src/participants.ts
-import { Database as Database3 } from "bun:sqlite";
+import { Database as Database4 } from "bun:sqlite";
 import { realpathSync as realpathSync5 } from "fs";
-import { join as join5 } from "path";
+import { join as join7 } from "path";
 
 // src/doctor.ts
-import { existsSync as existsSync2, realpathSync as realpathSync4 } from "fs";
-import { join as join4 } from "path";
-import { Database as Database2 } from "bun:sqlite";
+import { existsSync as existsSync4, realpathSync as realpathSync4 } from "fs";
+import { join as join6 } from "path";
+import { Database as Database3 } from "bun:sqlite";
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.7",
+  version: "1.0.8",
   private: true,
   type: "module",
   scripts: {
@@ -7470,7 +7822,7 @@ var compatibleVersions = (a, b) => typeof a === "string" && typeof b === "string
 var compatibleVersion = (other) => compatibleVersions(other, version2);
 
 // src/permissions.ts
-import { join as join2 } from "path";
+import { join as join4 } from "path";
 function evaluateInbound(policy, receiver, sender) {
   if (policy === "accept" || policy === "hold" || policy === "refuse")
     return policy;
@@ -7480,9 +7832,9 @@ function evaluateInbound(policy, receiver, sender) {
 }
 function observeClaudeSettings(configDir, project) {
   return [
-    { scope: "user", path: join2(configDir, "settings.json") },
-    { scope: "project", path: join2(project, ".claude", "settings.json") },
-    { scope: "local", path: join2(project, ".claude", "settings.local.json") }
+    { scope: "user", path: join4(configDir, "settings.json") },
+    { scope: "project", path: join4(project, ".claude", "settings.json") },
+    { scope: "local", path: join4(project, ".claude", "settings.local.json") }
   ].map(({ scope, path }) => {
     try {
       const raw = ownedJson(path, 1024 * 1024);
@@ -7506,9 +7858,9 @@ function observeClaudeSettings(configDir, project) {
 }
 
 // src/project-authorization.ts
-import { Database } from "bun:sqlite";
-import { chmodSync as chmodSync3, existsSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, realpathSync as realpathSync3, statSync as statSync2 } from "fs";
-import { join as join3 } from "path";
+import { Database as Database2 } from "bun:sqlite";
+import { chmodSync as chmodSync3, existsSync as existsSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync2, realpathSync as realpathSync3, statSync as statSync2 } from "fs";
+import { join as join5 } from "path";
 var authorizationIdentitySchema = object({ ownerThread: string2().uuid(), project: string2().min(1).max(4096) }).strict();
 var authorizationChangeSchema = authorizationIdentitySchema.extend({ actionId: string2().uuid(), enabled: boolean2(), expectedRevision: number2().int().min(0), confirmed: literal(true) }).strict();
 function folder(path) {
@@ -7522,14 +7874,14 @@ function observedStatus(path, r) {
   return { project: f.project, enabled: valid && r.enabled === 1, revision: r?.revision ?? 0, updatedAt: r?.updated_at ?? null, actor: r?.actor ?? null, folderChanged: !!r && !valid, scope: "managed_same_directory" };
 }
 function observeProjectAuthorization(stateDir, path) {
-  const file = join3(stateDir, "project-authorizations.sqlite");
-  if (!existsSync(file))
+  const file = join5(stateDir, "project-authorizations.sqlite");
+  if (!existsSync3(file))
     return observedStatus(path, null);
   privateDirectory(stateDir);
-  const s = lstatSync2(file);
+  const s = lstatSync3(file);
   if (!s.isFile() || s.isSymbolicLink() || s.uid !== process.getuid?.() || s.mode & 63)
     throw new Error("Project authorization state must be a private owned file");
-  const db = new Database(file, { readonly: true });
+  const db = new Database2(file, { readonly: true });
   try {
     return observedStatus(path, db.query("SELECT * FROM project_authorizations WHERE project=?").get(folder(path).project));
   } finally {
@@ -7544,13 +7896,13 @@ class ProjectAuthorizations {
     this.now = now;
     mkdirSync2(stateDir, { recursive: true, mode: 448 });
     privateDirectory(stateDir);
-    const path = join3(stateDir, "project-authorizations.sqlite");
-    if (existsSync(path)) {
-      const s = lstatSync2(path);
+    const path = join5(stateDir, "project-authorizations.sqlite");
+    if (existsSync3(path)) {
+      const s = lstatSync3(path);
       if (!s.isFile() || s.isSymbolicLink() || s.uid !== process.getuid?.() || s.mode & 63)
         throw new Error("Project authorization state must be a private owned file");
     }
-    this.db = new Database(path, { create: true, strict: true });
+    this.db = new Database2(path, { create: true, strict: true });
     chmodSync3(path, 384);
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS project_authorizations(project TEXT PRIMARY KEY,device TEXT NOT NULL,inode TEXT NOT NULL,enabled INTEGER NOT NULL,revision INTEGER NOT NULL,updated_at INTEGER NOT NULL,actor TEXT NOT NULL);
@@ -7628,11 +7980,11 @@ async function doctor(options) {
   if (!["darwin", "linux"].includes(process.platform))
     add("platform", "blocked", "This fork requires POSIX Unix sockets.", "Use macOS or Linux; Windows transport is not implemented.");
   try {
-    const manifest = ownedJson(join4(options.pluginRoot, ".codex-plugin", "plugin.json"), 65536);
+    const manifest = ownedJson(join6(options.pluginRoot, ".codex-plugin", "plugin.json"), 65536);
     if (manifest.name !== pluginName || manifest.version !== version2)
       throw new Error("Manifest mismatch");
     for (const file of ["dist/server.js", "dist/hook.js", "dist/cli.js", "panel-dist/index.html", "scripts/run-bun.sh", "skills/bridge-collaboration/SKILL.md", "skills/bridge-collaboration/references/tools.md"]) {
-      if (!existsSync2(join4(options.pluginRoot, file)))
+      if (!existsSync4(join6(options.pluginRoot, file)))
         throw new Error(`Missing ${file}`);
     }
     add("distribution", "ok", `${pluginName} ${manifest.version}.`);
@@ -7655,7 +8007,7 @@ async function doctor(options) {
   const surfaces = candidates.filter((peer) => peer.entrypoint !== codexEntrypoint).map((peer) => {
     let version;
     try {
-      version = ownedJson(join4(options.configDir, "sessions", `${peer.pid}.json`), 262144).version;
+      version = ownedJson(join6(options.configDir, "sessions", `${peer.pid}.json`), 262144).version;
     } catch {}
     return {
       sessionId: peer.sessionId,
@@ -7680,9 +8032,11 @@ async function doctor(options) {
     add("needs_selection", "blocked", "No valid Codex chat identity was supplied.", "Run from the Desktop chat (CODEX_THREAD_ID), use --thread UUID, or invoke the MCP doctor tool.");
   else {
     try {
-      native = await readDesktopInfo(join4(options.codexHome, "ipc", "ipc.sock"), options.threadId);
+      native = await readDesktopInfo(join6(options.codexHome, "ipc", "ipc.sock"), options.threadId);
       if (realpathSync4(native.project) !== project)
         add("project_mismatch", "blocked", "Codex chat uses a different project.", "Select the Codex chat whose native project matches this exact directory.");
+      else if (await codexDelivery(join6(options.codexHome, "ipc", "ipc.sock")) === "wait")
+        add("codex_waits", "ok", "This Codex app cannot be handed a message from outside, so this chat receives the other chat\u2019s messages only while it waits for them; project verified from the chat\u2019s own record.", `Call ${waitTool} after sending and after each message, until the collaboration ends.`);
       else
         add("desktop_contract", "ok", "Native Codex owner supports external input; stream version 11 and project verified.");
       if (native.runtime.mode === "unknown")
@@ -7702,7 +8056,7 @@ async function doctor(options) {
   else {
     let db;
     try {
-      db = new Database2(join4(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.sqlite`), { readonly: true });
+      db = new Database3(join6(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.sqlite`), { readonly: true });
       const owner = db.query("SELECT pid,proc_start FROM receiver WHERE singleton=1").get();
       if (owner?.pid !== receivers[0].pid || owner.proc_start !== receivers[0].procStart)
         throw new Error("Receiver state does not match registry");
@@ -7722,13 +8076,13 @@ async function doctor(options) {
       db?.close();
     }
   }
-  if (options.threadId && existsSync2(join4(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.activation-lock`))) {
+  if (options.threadId && existsSync4(join6(options.codexHome, "plugin-state", stateFolder, `${options.threadId}.activation-lock`))) {
     add("activation_lock", "warning", "An activation lock exists.", "Wait for activation to finish. If its owner has stopped, inspect and remove the stale lock before retrying.");
   }
   const settings = observeClaudeSettings(options.configDir, project);
   let projectAuthorization = null;
   try {
-    projectAuthorization = observeProjectAuthorization(join4(options.codexHome, "plugin-state", stateFolder), project);
+    projectAuthorization = observeProjectAuthorization(join6(options.codexHome, "plugin-state", stateFolder), project);
     if (projectAuthorization.enabled)
       add("project_reception", "ok", receiverPolicy === "default" && projectAuthorizationSupported ? "Remembered reception is enabled for future, valid, correlated replies from the verified Claude participant in a managed run in this exact folder. Ordinary messages are not covered." : "Project reception is remembered, but an explicit chat policy or an older receiver takes precedence.");
     else if (projectAuthorization.folderChanged)
@@ -7777,7 +8131,7 @@ function managedReceiver(stateDir, peer, capability = "managed_runs_v1") {
     return null;
   let db;
   try {
-    db = new Database3(join5(stateDir, `${peer.sessionId}.sqlite`), { readonly: true });
+    db = new Database4(join7(stateDir, `${peer.sessionId}.sqlite`), { readonly: true });
     return !!db.query("SELECT 1 FROM receiver_capabilities c JOIN receiver r ON r.pid=c.pid AND r.proc_start=c.proc_start WHERE c.capability=? AND c.pid=? AND c.proc_start=?").get(capability, peer.pid, peer.procStart ?? null);
   } catch {
     return false;
@@ -7793,7 +8147,7 @@ async function discoverParticipants(configDir, stateDir) {
         continue;
       let version;
       try {
-        version = ownedJson(join5(configDir, "sessions", `${peer.pid}.json`), 262144).version;
+        version = ownedJson(join7(configDir, "sessions", `${peer.pid}.json`), 262144).version;
       } catch {}
       result.push({
         sessionId: peer.sessionId,
@@ -7822,7 +8176,7 @@ async function ownCodexParticipant(options, id) {
   } catch (error) {
     let project;
     try {
-      project = (await readDesktopInfo(options.ipcPath, id)).project;
+      project = (await readDesktopInfo(options.ipcPath, id, options.stateDir)).project;
     } catch {}
     if (project)
       projectDirectory(project);
@@ -7835,7 +8189,7 @@ async function inspectParticipant(options, id, provider) {
   if (provider === "claude") {
     if (!claudeSurfaceSupported(peer))
       throw new Error("Select a Claude Desktop Code conversation or an interactive Claude Code terminal; VS Code, print mode and SDK sessions are not substituted");
-    const record = ownedJson(join5(options.configDir, "sessions", `${peer.pid}.json`), 262144);
+    const record = ownedJson(join7(options.configDir, "sessions", `${peer.pid}.json`), 262144);
     version = typeof record.version === "string" ? record.version : null;
     if (!claudeVersionSupported(version))
       throw new Error(`Selected ${surfaceLabel(peer.entrypoint)} engine is unsupported or unknown`);
@@ -7844,10 +8198,10 @@ async function inspectParticipant(options, id, provider) {
       throw new Error("Selected Codex conversation has no bridge receiver");
     if (!managedReceiver(options.stateDir, peer))
       throw new Error("Codex receiver predates managed collaborations; reload the plugin receiver before preparing a run");
-    const native = await readDesktopInfo(options.ipcPath, id);
+    const native = await readDesktopInfo(options.ipcPath, id, options.stateDir);
     if (realpathSync5(native.project) !== realpathSync5(peer.cwd))
       throw new Error("Native Codex project disagrees with receiver registry");
-    const db = new Database3(join5(options.stateDir, `${id}.sqlite`), { readonly: true });
+    const db = new Database4(join7(options.stateDir, `${id}.sqlite`), { readonly: true });
     try {
       const owner = db.query("SELECT pid,proc_start FROM receiver WHERE singleton=1").get();
       if (owner?.pid !== peer.pid || owner.proc_start !== peer.procStart)
@@ -8136,15 +8490,15 @@ import { createHash as createHash6, randomUUID as randomUUID4 } from "crypto";
 // src/implementation.ts
 import { createHash as createHash5 } from "crypto";
 import {
-  lstatSync as lstatSync3,
-  readFileSync as readFileSync2,
+  lstatSync as lstatSync4,
+  readFileSync as readFileSync3,
   realpathSync as realpathSync6,
   statSync as statSync3,
   mkdtempSync,
   rmSync,
   chmodSync as chmodSync4
 } from "fs";
-import { join as join6, sep } from "path";
+import { join as join8, sep } from "path";
 var hash3 = (value) => createHash5("sha256").update(JSON.stringify(value)).digest("hex");
 function safePath(path) {
   return !!path && !path.startsWith("/") && !path.includes("\\") && !path.includes("\x00") && !path.split("/").some((p) => p === ".." || p === "." || p.toLowerCase() === ".git" || p === "");
@@ -8171,7 +8525,7 @@ async function normalizeImplementation(raw, participants) {
   for (const provider of ["codex", "claude"]) {
     const participant = participants.find((p) => p.provider === provider);
     const requested = input.workspaces[provider];
-    if (lstatSync3(requested.root).isSymbolicLink())
+    if (lstatSync4(requested.root).isSymbolicLink())
       throw new Error("Workspace root cannot be a symlink");
     const identity = await inspectProject(requested.root);
     if (identity.kind !== "git" || identity.directory !== identity.worktree || !identity.head || !identity.commonGitDir)
@@ -8224,12 +8578,12 @@ async function checkedGit(root, args, env, input) {
 function regular(root, path) {
   if (!safePath(path))
     throw new Error("Unsafe changed path");
-  const target = join6(root, path);
+  const target = join8(root, path);
   let current = root;
   for (const component of path.split("/")) {
-    current = join6(current, component);
+    current = join8(current, component);
     try {
-      if (lstatSync3(current).isSymbolicLink())
+      if (lstatSync4(current).isSymbolicLink())
         throw new Error("Symlink changes/parents are not supported");
     } catch (error) {
       if (error.code === "ENOENT")
@@ -8237,14 +8591,14 @@ function regular(root, path) {
       throw error;
     }
   }
-  const s = lstatSync3(target);
+  const s = lstatSync4(target);
   if (!s.isFile() || s.size > 4 * 1024 * 1024)
     throw new Error("Only regular files up to 4 MiB can be captured");
   if (!realpathSync6(target).startsWith(root + sep))
     throw new Error("Changed file escaped workspace");
   return {
     path,
-    hash: createHash5("sha256").update(readFileSync2(target)).digest("hex"),
+    hash: createHash5("sha256").update(readFileSync3(target)).digest("hex"),
     mode: s.mode & 511
   };
 }
@@ -8344,9 +8698,9 @@ async function captureImplementation(plan, contextVersion) {
   return { ...value, contentHash: hash3(value) };
 }
 async function previewIntegration(plan, candidate, stateDir) {
-  const temp = mkdtempSync(join6(stateDir, "integration-"));
+  const temp = mkdtempSync(join8(stateDir, "integration-"));
   chmodSync4(temp, 448);
-  const env = { GIT_INDEX_FILE: join6(temp, "index") };
+  const env = { GIT_INDEX_FILE: join8(temp, "index") };
   const root = plan.workspaces[0].root;
   try {
     await checkedGit(root, ["read-tree", plan.baseCommit], env);
@@ -8628,13 +8982,13 @@ class DesktopRunStore {
     this.now = now;
     mkdirSync3(stateDir, { recursive: true, mode: 448 });
     privateDirectory(stateDir);
-    const path = join7(stateDir, "collaborations.sqlite");
-    if (existsSync3(path)) {
-      const st = lstatSync4(path);
+    const path = join9(stateDir, "collaborations.sqlite");
+    if (existsSync5(path)) {
+      const st = lstatSync5(path);
       if (!st.isFile() || st.isSymbolicLink() || st.uid !== process.getuid?.() || st.mode & 63)
         throw new Error("Desktop state must be a private owned file");
     }
-    this.db = new Database4(path, { create: true, strict: true });
+    this.db = new Database5(path, { create: true, strict: true });
     chmodSync5(path, 384);
     this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;");
     this.db.transaction(() => this.db.exec(`
@@ -9467,8 +9821,8 @@ class Bridge {
     privateDirectory(stateDir);
     this.desktopRuns = new DesktopRunStore(stateDir);
     this.authorizations = new ProjectAuthorizations(stateDir);
-    const path = join8(stateDir, `${threadId}.sqlite`);
-    this.db = new Database5(path, { create: true, strict: true });
+    const path = join10(stateDir, `${threadId}.sqlite`);
+    this.db = new Database6(path, { create: true, strict: true });
     chmodSync6(path, 384);
     this.db.exec(`PRAGMA busy_timeout=5000;
       PRAGMA journal_mode=WAL;
@@ -9644,7 +9998,7 @@ class Bridge {
   async reconcileCoordination() {
     if (this.closing || !this.db.query("SELECT 1 FROM receiver r JOIN lifecycle l ON l.singleton=r.singleton WHERE r.pid=? AND l.active=1").get(process.pid))
       return;
-    if (this.db.query("SELECT 1 FROM messages WHERE direction='in' AND status IN ('submitting','unknown') AND desktop_input_id IS NOT NULL").get())
+    if (this.db.query("SELECT 1 FROM messages WHERE direction='in' AND status IN ('submitting','queued','unknown') AND desktop_input_id IS NOT NULL").get())
       await this.syncInputs();
     for (const message of this.db.query("SELECT * FROM messages WHERE direction='in' AND status='buffered' ORDER BY created_at,rowid").all())
       await this.deliver(message);
@@ -9674,11 +10028,11 @@ class Bridge {
     return this.db.query("SELECT hop_token FROM runtime WHERE singleton=1").get()?.hop_token ?? null;
   }
   async syncInputs() {
-    const inputs = await readDesktopInputs(this.ipcPath, this.threadId);
+    const inputs = await readDesktopInputs(this.ipcPath, this.threadId, this.stateDir);
     for (const input of inputs.consumed) {
-      const messages = this.db.query("SELECT id,desktop_input_id FROM messages WHERE direction='in' AND (desktop_input_id=? OR native_input_id=?) AND status IN ('submitting','started','steered','unknown')").all(input.clientId, input.id);
+      const messages = this.db.query("SELECT id,desktop_input_id FROM messages WHERE direction='in' AND (desktop_input_id=? OR native_input_id=?) AND status IN ('submitting','started','steered','queued','unknown')").all(input.clientId, input.id);
       for (const message of messages) {
-        this.db.run("UPDATE messages SET awaiting_input=0,native_input_id=?,status=CASE WHEN status='unknown' THEN 'consumed' ELSE status END WHERE id=?", [input.id, message.id]);
+        this.db.run("UPDATE messages SET awaiting_input=0,native_input_id=?,status=CASE WHEN status IN ('unknown','queued') THEN 'consumed' ELSE status END WHERE id=?", [input.id, message.id]);
         if (message.desktop_input_id)
           this.desktopRuns.nativeConsumed(message.id, message.desktop_input_id);
       }
@@ -10078,7 +10432,7 @@ class Bridge {
     if (!pending.length)
       return;
     await this.syncInputs();
-    if (this.unreadCount() || (await readDesktopRuntime(this.ipcPath, this.threadId)).status !== "idle")
+    if (this.unreadCount() || (await readDesktopRuntime(this.ipcPath, this.threadId, this.stateDir)).status !== "idle")
       return;
     for (const subscription of pending) {
       if (!this.db.run("UPDATE idle_requests SET status='submitting' WHERE id=? AND status='waiting'", [subscription.id]).changes)
@@ -10192,7 +10546,7 @@ class Bridge {
         return;
       }
       this.desktopRuns.nativeIntent(message.id, inputId);
-      const result = await deliverToDesktop(this.ipcPath, this.threadId, inputId, text);
+      const result = await deliverToDesktop(this.ipcPath, this.threadId, inputId, text, this.stateDir);
       this.db.run("UPDATE messages SET status=?,turn_id=? WHERE id=?", [result.status, result.turnId, message.id]);
       this.desktopRuns.transport(message.id, result.status);
       if (message.status === "held")
@@ -10285,12 +10639,12 @@ class Bridge {
 }
 
 // src/receiver-lock.ts
-import { lstatSync as lstatSync5, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
-import { join as join9 } from "path";
+import { lstatSync as lstatSync6, mkdirSync as mkdirSync5, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
+import { join as join11 } from "path";
 async function withReceiverLock(stateDir, thread, operation, inspectProcess = processStart) {
   mkdirSync5(stateDir, { recursive: true, mode: 448 });
   privateDirectory(stateDir);
-  const lock = join9(stateDir, `${thread}.activation-lock`);
+  const lock = join11(stateDir, `${thread}.activation-lock`);
   const deadline = Date.now() + 12000;
   const start = await inspectProcess(process.pid);
   for (;; ) {
@@ -10303,8 +10657,8 @@ async function withReceiverLock(stateDir, thread, operation, inspectProcess = pr
       let identity;
       try {
         privateDirectory(lock);
-        identity = lstatSync5(lock);
-        const owner = ownedJson(join9(lock, "owner.json"), 4096);
+        identity = lstatSync6(lock);
+        const owner = ownedJson(join11(lock, "owner.json"), 4096);
         if (!Number.isInteger(owner.pid) || owner.pid < 1 || typeof owner.procStart !== "string")
           throw new Error("Invalid activation lock owner");
         if (await inspectProcess(owner.pid) !== owner.procStart)
@@ -10312,7 +10666,7 @@ async function withReceiverLock(stateDir, thread, operation, inspectProcess = pr
       } catch (reason) {
         if (!(reason instanceof Error && ("code" in reason) && reason.code === "ENOENT")) {
           try {
-            const current = lstatSync5(lock);
+            const current = lstatSync6(lock);
             if (identity && (current.dev !== identity.dev || current.ino !== identity.ino))
               continue;
           } catch (error) {
@@ -10329,8 +10683,8 @@ async function withReceiverLock(stateDir, thread, operation, inspectProcess = pr
     }
   }
   try {
-    writeFileSync2(join9(lock, "owner.json.tmp"), JSON.stringify({ pid: process.pid, procStart: start }), { flag: "wx", mode: 384 });
-    renameSync2(join9(lock, "owner.json.tmp"), join9(lock, "owner.json"));
+    writeFileSync2(join11(lock, "owner.json.tmp"), JSON.stringify({ pid: process.pid, procStart: start }), { flag: "wx", mode: 384 });
+    renameSync2(join11(lock, "owner.json.tmp"), join11(lock, "owner.json"));
     return await operation();
   } finally {
     rmSync2(lock, { recursive: true });
@@ -10346,10 +10700,10 @@ var eventSchema = object({
   generation: uuid3.optional()
 });
 var event = eventSchema.parse(JSON.parse(await Bun.stdin.text()));
-var configDir = process.env.CLAUDE_CONFIG_DIR ?? join10(homedir(), ".claude");
-var codexHome = process.env.CODEX_HOME ?? join10(homedir(), ".codex");
-var stateDir = join10(codexHome, "plugin-state", stateFolder);
-var ipcPath = join10(codexHome, "ipc", "ipc.sock");
+var configDir = process.env.CLAUDE_CONFIG_DIR ?? join12(homedir(), ".claude");
+var codexHome = process.env.CODEX_HOME ?? join12(homedir(), ".codex");
+var stateDir = join12(codexHome, "plugin-state", stateFolder);
+var ipcPath = join12(codexHome, "ipc", "ipc.sock");
 function receiver() {
   const matches = peers(configDir).filter((peer) => peer.sessionId === event.session_id);
   if (matches.length > 1 || matches.some((peer) => peer.entrypoint !== codexEntrypoint))
@@ -10385,11 +10739,11 @@ async function runReceiver() {
   try {
     unwatch = await watchDesktop(ipcPath, event.session_id, (state) => bridge.updateRuntime(state), () => {
       close();
-    }, event.cwd);
+    }, event.cwd, stateDir);
     const livePeer = peers(configDir)[0];
-    let directory = livePeer ? dirname2(livePeer.messagingSocketPath) : join10(process.env.XDG_RUNTIME_DIR ?? process.env.CLAUDE_CODE_TMPDIR ?? "/tmp", "cc-socks");
+    let directory = livePeer ? dirname3(livePeer.messagingSocketPath) : join12(process.env.XDG_RUNTIME_DIR ?? process.env.CLAUDE_CODE_TMPDIR ?? "/tmp", "cc-socks");
     try {
-      if (Buffer.byteLength(join10(directory, `${process.pid}.sock`)) > 103)
+      if (Buffer.byteLength(join12(directory, `${process.pid}.sock`)) > 103)
         throw new Error("Socket path too long");
       mkdirSync6(directory, { recursive: true, mode: 448 });
       privateDirectory(directory);
@@ -10450,7 +10804,7 @@ async function runHook() {
       if (active) {
         if (!active.procStart || await processStart(active.pid) !== active.procStart)
           throw new Error("Receiver process identity changed");
-        const native = await readDesktopInfo(ipcPath, event.session_id);
+        const native = await readDesktopInfo(ipcPath, event.session_id, stateDir);
         if (realpathSync7(active.cwd) !== realpathSync7(event.cwd) || realpathSync7(native.project) !== realpathSync7(event.cwd)) {
           throw new Error("Codex project mismatch; existing receiver was not changed");
         }

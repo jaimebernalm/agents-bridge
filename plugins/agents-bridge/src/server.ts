@@ -4,21 +4,25 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { homedir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join } from 'node:path';
-import { uuid } from './claude';
+import { peers, uuid } from './claude';
 import { Bridge } from './bridge';
 import { HeldDialogs } from './held-dialogs';
 import { activateReceiver } from './activation';
 import { doctor } from './doctor';
 import { ownCodexParticipant } from './participants';
 import { setReaderApp } from './project';
-import { diagnoseTool, serverInstructions, serverName, stateFolder } from './names';
+import { diagnoseTool, serverInstructions, serverName, stateFolder, waitTool } from './names';
+import { codexDelivery, readDesktopInfo } from './desktop';
+import { claimWait, setListening, waitPaths } from './codex-wait';
 import { readOnlyTool, writingTool } from './tool-hints';
 
 setReaderApp('Codex');
 const configDir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), '.codex');
 const stateDir = join(codexHome, 'plugin-state', stateFolder);
+const ipcPath = join(codexHome, 'ipc', 'ipc.sock');
 let bridge: Bridge | undefined;
 let dialogs: HeldDialogs | undefined;
 
@@ -46,16 +50,34 @@ function result(value: unknown) { return { content: [{ type: 'text' as const, te
 // Codex reaches the other chat only through the collaboration tools; this server adds the receiver
 // that lets Claude's messages into this chat, and the tools to check and connect it.
 const server = new McpServer({ name: serverName, version }, { instructions: serverInstructions(
-  `If ${diagnoseTool} finds no receiver for this chat, connect_this_chat connects it without losing the conversation.`) });
+  `If ${diagnoseTool} finds no receiver for this chat, connect_this_chat connects it without losing the conversation.\n`
+  + `Nothing can start a turn in this chat from outside, so the other chat’s messages reach it only while it waits in ${waitTool}: `
+  + 'call it after you send a message that expects an answer, when a collaboration has been prepared or started for this chat, and again after handling each message, until the collaboration ends. '
+  + 'Tell the person in one short sentence that this chat is listening before the first wait, because the chat shows as working meanwhile and stopping it stops the listening.') });
 
 server.registerTool('session_start', { description: 'Bind the native SessionStart lifecycle hook and start the receiver.',
-  inputSchema: { cwd: z.string().refine(isAbsolute) }, annotations: writingTool({ destructive: false, idempotent: true }), _meta: { ui: { visibility: [] } } }, async ({ cwd }, extra) => {
-  const threadId = callerThread(extra._meta);
-  if (bridge && bridge.threadId !== threadId) throw new Error('This MCP process is already bound to another Codex task');
-  await activateReceiver({ threadId, project: cwd, configDir, codexHome, hookPath: join(import.meta.dir, `hook${extname(import.meta.path)}`) });
-  current(extra._meta);
-  dialogs?.start();
-  return { content: [] };
+  // The hook passes the chat's folder; when it arrives empty or unexpanded, the folder Codex itself records for the chat is used.
+  inputSchema: { cwd: z.string().optional() }, annotations: writingTool({ destructive: false, idempotent: true }), _meta: { ui: { visibility: [] } } }, async ({ cwd }, extra) => {
+  // Codex shows nothing of a failed hook, so the reason is kept where diagnose can read it.
+  const note = join(stateDir, 'session-start-error.json');
+  const record = (error: string) => { try {
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    writeFileSync(note, JSON.stringify({ at: new Date().toISOString(), cwd: cwd ?? null, meta: Object.keys(extra._meta ?? {}), error }), { mode: 0o600 });
+  } catch { /* The hook's own failure is what matters. */ } };
+  record('started and not finished');
+  try {
+    const threadId = callerThread(extra._meta);
+    if (bridge && bridge.threadId !== threadId) throw new Error('This MCP process is already bound to another Codex task');
+    const project = cwd && isAbsolute(cwd) ? cwd : (await readDesktopInfo(ipcPath, threadId, stateDir, 6000)).project;
+    await activateReceiver({ threadId, project, configDir, codexHome, hookPath: join(import.meta.dir, `hook${extname(import.meta.path)}`) });
+    current(extra._meta);
+    dialogs?.start();
+    rmSync(note, { force: true });
+    return { content: [] };
+  } catch (error) {
+    record(error instanceof Error ? error.message : String(error));
+    throw error;
+  }
 });
 
 server.registerTool('connect_this_chat', { description: 'Connect this existing Codex chat to the bridge so the other chat can reach it, for a chat opened before the plugin’s hooks were trusted. Use it when the person asks or diagnose reports no receiver. Keeps the conversation and changes no permission or reception setting.',
@@ -72,9 +94,49 @@ server.registerTool(diagnoseTool, { description: 'Check why the bridge works or 
   async ({ cwd, peerId }, extra) => result(await doctor({ project: cwd, threadId: callerThread(extra._meta), peerId,
     configDir, codexHome, pluginRoot: dirname(import.meta.dir) })));
 
-const desktopRuntime=registerDesktopTools(server,{configDir,stateDir,ipcPath:join(codexHome,'ipc','ipc.sock'),codexHome,pluginRoot:dirname(import.meta.dir),authenticate:async(meta)=>{
+// A chat whose SessionStart hook did not run (Codex skips a plugin's hooks until the person trusts them again after an
+// update, and says nothing) has no receiver. Its first bridge call starts one, in the folder Codex records for the chat.
+async function ownReceiver(threadId: string) {
+  const options = { configDir, stateDir, ipcPath };
+  try { return await ownCodexParticipant(options, threadId); }
+  catch (error) {
+    if (peers(configDir).some(peer => peer.sessionId === threadId)) throw error;
+    try {
+      const project = (await readDesktopInfo(ipcPath, threadId, stateDir)).project;
+      await activateReceiver({ threadId, project, configDir, codexHome, hookPath: join(import.meta.dir, `hook${extname(import.meta.path)}`) });
+    } catch (failure) { if (process.env.AGENTS_BRIDGE_DEBUG) console.error('activation:', failure); throw error; }
+    dialogs?.start();
+    return ownCodexParticipant(options, threadId);
+  }
+}
+
+// The wait holds this chat's turn open, which is the only way a message from outside can enter it. It ends when
+// something arrives, when the time is up, or when the person stops the turn; what is not yet handed over stays queued.
+server.registerTool(waitTool, { description: 'Wait for the other chat’s next messages and return them. A Codex chat receives nothing between turns, so call this after sending a message that expects an answer or once a collaboration is prepared for this chat, and call it again after handling what it returns, until the collaboration ends. Returns early with nothing when the time is up: call it again to keep listening. Sends nothing and changes no setting.',
+  inputSchema: { maxMinutes: z.number().int().min(1).max(55).optional() }, annotations: { ...readOnlyTool, idempotentHint: false } },
+  async ({ maxMinutes }, extra) => {
+    const threadId = callerThread(extra._meta);
+    current(extra._meta);
+    await ownReceiver(threadId);
+    if (await codexDelivery(ipcPath) === 'push') return result({ messages: [], listening: false,
+      next: 'This Codex app delivers messages to this chat on its own; no waiting is needed.' });
+    const paths = waitPaths(ipcPath, stateDir), deadline = Date.now() + (maxMinutes ?? 30) * 60000;
+    setListening(paths, threadId, true);
+    try {
+      while (!extra.signal.aborted && Date.now() < deadline) {
+        const messages = claimWait(paths, threadId);
+        if (messages.length) return { content: [
+          { type: 'text' as const, text: JSON.stringify({ messages: messages.length, next: `Handle these, answer with send_message where one asks for it, then call ${waitTool} again unless the collaboration has ended.` }) },
+          ...messages.map(message => ({ type: 'text' as const, text: message.text })) ] };
+        await Bun.sleep(300);
+      }
+      return result({ messages: [], next: `Nothing arrived yet. Call ${waitTool} again to keep listening, unless the collaboration has ended or the person asked for something else.` });
+    } finally { setListening(paths, threadId, false); }
+  });
+
+const desktopRuntime=registerDesktopTools(server,{configDir,stateDir,ipcPath,codexHome,pluginRoot:dirname(import.meta.dir),authenticate:async(meta)=>{
   const id=callerThread(meta);current(meta);
-  const participant=await ownCodexParticipant({configDir,stateDir,ipcPath:join(codexHome,'ipc','ipc.sock')},id);
+  const participant=await ownReceiver(id);
   return {provider:'codex',sessionId:id,pid:participant.pid,procStart:participant.procStart,project:participant.project.directory,
     binding:{method:'codex_meta',generation:id+'|'+participant.procStart,surface:participant.surface,evidence:['native_turn_metadata','process_verified_receiver']}};
 }});

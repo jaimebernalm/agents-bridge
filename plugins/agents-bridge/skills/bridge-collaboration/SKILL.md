@@ -30,7 +30,7 @@ The tools come from this plugin's `agents_bridge` MCP server. If they are missin
 | `apply_panel_action` | Apply an action the person submitted in the panel, when its notice reaches this chat. |
 | `diagnose` | Find out why the bridge does or does not work in this chat. |
 
-Codex also has `connect_this_chat`, for a Codex chat opened before the plugin's hooks were trusted.
+Codex also has `wait_for_messages` and `connect_this_chat`. Nothing can start a turn in a Codex chat from outside, so a Codex chat receives the other chat's messages only while it waits in `wait_for_messages`: in Codex, call it after sending a message that expects an answer or once a collaboration is prepared for this chat, and again after handling what it returns, until the collaboration ends. Tell the person once that the chat is listening, because it shows as working meanwhile. A Claude chat receives messages on its own and has no such tool.
 
 Read [references/tools.md](references/tools.md) for arguments, report shapes and the message envelope, [references/coordination.md](references/coordination.md) for phases, the initial barrier, pause and recovery, [references/panel.md](references/panel.md) for the panel, approvals, edit authorization and new chats, and [references/implementation.md](references/implementation.md) before any implementation contract.
 
@@ -61,7 +61,7 @@ When the objective or edit scope is too long for a question, `propose_collaborat
 
 Send one concrete task at a time with `send_message`: a new `messageId`, and for guided work a new `taskId` and its intent. The server adds the shared context and, for reviews, the exact draft. Keep working on your part while the other chat answers. Agree who edits which files before both chats edit one repository; the bridge holds no locks.
 
-When an answer arrives, separate the author's reasoning from delivery progress. Verify claims where it matters and follow up with `replyTo` when that resolves a real uncertainty. A message ID is never reused for a retry. A message to a Claude chat stays at `socket-written` with `native_claude_not_observed`, because the bridge cannot see Claude read it: that is normal, not something to report, and its reply is the proof. Keep useful disagreements instead of forcing agreement or asking the same thing until the limit runs out.
+When an answer arrives, separate the author's reasoning from delivery progress. Verify claims where it matters and follow up with `replyTo` when that resolves a real uncertainty. A message ID is never reused for a retry. A message to a Claude chat stays at `socket-written` with `native_claude_not_observed`, because the bridge cannot see Claude read it: that is normal, not something to report, and its reply is the proof. A message to a Codex chat shows `queued` until that chat takes it from `wait_for_messages`, then `consumed`. If it stays `queued`, the Codex chat is not listening (`listening: false` in `list_chats`): ask the person to tell that Codex chat to listen for Agents Bridge messages, and do not resend. Keep useful disagreements instead of forcing agreement or asking the same thing until the limit runs out.
 
 For research, trace evidence, alternatives and uncertainty. For a review, give concrete defects, their impact and checks against the actual material. Either chat may propose a better direction.
 
