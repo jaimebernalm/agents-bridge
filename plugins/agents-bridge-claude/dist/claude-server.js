@@ -22253,7 +22253,7 @@ async function authenticateClaudeCaller(options, trace = []) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.4",
+  version: "1.0.5",
   private: true,
   type: "module",
   scripts: {
@@ -22282,6 +22282,8 @@ var package_default = {
 
 // src/version.ts
 var version2 = package_default.version;
+var releaseLine = (value) => /^(\d+\.\d+)\.\d+/.exec(value)?.[1] ?? null;
+var compatibleVersion = (other) => typeof other === "string" && releaseLine(other) !== null && releaseLine(other) === releaseLine(version2);
 
 // src/desktop-runtime.ts
 import { randomUUID as randomUUID12 } from "crypto";
@@ -26048,7 +26050,7 @@ function advertiseDesktop(stateDir, caller, runtimeStart) {
 async function desktopPresent(stateDir, p) {
   try {
     const r = ownedJson(join15(stateDir, "desktop-presence", p.provider + "-" + p.sessionId + ".json"), 16384), project = "project" in p ? p.project.directory : p.cwd;
-    return r.provider === p.provider && r.sessionId === p.sessionId && r.pid === p.pid && r.procStart === p.procStart && r.project === project && r.version === version2 && typeof r.runtimePid === "number" && typeof r.runtimeStart === "string" && await processStart(r.runtimePid) === r.runtimeStart;
+    return r.provider === p.provider && r.sessionId === p.sessionId && r.pid === p.pid && r.procStart === p.procStart && r.project === project && compatibleVersion(r.version) && typeof r.runtimePid === "number" && typeof r.runtimeStart === "string" && await processStart(r.runtimePid) === r.runtimeStart;
   } catch {
     return false;
   }
@@ -26056,7 +26058,7 @@ async function desktopPresent(stateDir, p) {
 function advertisedOtherVersion(stateDir, p) {
   try {
     const r = ownedJson(join15(stateDir, "desktop-presence", p.provider + "-" + p.sessionId + ".json"), 16384);
-    return r.provider === p.provider && r.sessionId === p.sessionId && r.pid === p.pid && r.procStart === p.procStart && typeof r.version === "string" && r.version !== version2 ? r.version : null;
+    return r.provider === p.provider && r.sessionId === p.sessionId && r.pid === p.pid && r.procStart === p.procStart && typeof r.version === "string" && !compatibleVersion(r.version) ? r.version : null;
   } catch {
     return null;
   }
@@ -26863,7 +26865,7 @@ Project changed outside this collaboration since the previous message: ` + moves
     if (!found?.eligibleSurface)
       throw new Error("Select the exact other Desktop provider");
     if (!found.symmetricDesktop)
-      throw new Error(found.bridgeVersion ? `That chat runs ${displayName} ${found.bridgeVersion} and this one ${version2}, and both must run the same version. Only new chats load an update: ask the person to open a new chat in that app.` : "The selected conversation needs the bidirectional plugin. Load it and call list_chats there first.");
+      throw new Error(found.bridgeVersion ? `That chat runs ${displayName} ${found.bridgeVersion} and this one ${version2}, and the two cannot work together. Ask the person to update the plugin in the app that is behind (README, Update) and open a new chat there: only new chats load an update.` : "The selected conversation needs the bidirectional plugin. Load it and call list_chats there first.");
     const own = await inspectParticipant(options, c.sessionId, c.provider), peer = await inspectParticipant(options, peerId, found.provider);
     const contract = runId ? implementation.plan(runId) : null;
     if (contract) {

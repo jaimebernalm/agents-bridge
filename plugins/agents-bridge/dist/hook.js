@@ -7436,7 +7436,7 @@ import { Database as Database2 } from "bun:sqlite";
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.4",
+  version: "1.0.5",
   private: true,
   type: "module",
   scripts: {
@@ -7465,6 +7465,8 @@ var package_default = {
 
 // src/version.ts
 var version2 = package_default.version;
+var releaseLine = (value) => /^(\d+\.\d+)\.\d+/.exec(value)?.[1] ?? null;
+var compatibleVersion = (other) => typeof other === "string" && releaseLine(other) !== null && releaseLine(other) === releaseLine(version2);
 
 // src/permissions.ts
 import { join as join2 } from "path";

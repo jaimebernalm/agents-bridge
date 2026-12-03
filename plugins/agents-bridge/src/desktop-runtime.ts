@@ -339,7 +339,7 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
     if (!found.symmetricDesktop)
       throw new Error(
         found.bridgeVersion
-          ? `That chat runs ${displayName} ${found.bridgeVersion} and this one ${version}, and both must run the same version. Only new chats load an update: ask the person to open a new chat in that app.`
+          ? `That chat runs ${displayName} ${found.bridgeVersion} and this one ${version}, and the two cannot work together. Ask the person to update the plugin in the app that is behind (README, Update) and open a new chat there: only new chats load an update.`
           : 'The selected conversation needs the bidirectional plugin. Load it and call list_chats there first.'
       );
     const own = await inspectParticipant(options, c.sessionId, c.provider),

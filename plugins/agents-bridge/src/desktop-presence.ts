@@ -2,7 +2,7 @@ import {join} from 'node:path';
 import {mkdirSync,writeFileSync,renameSync,realpathSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {ownedJson,privateDirectory,processStart} from './claude';
-import {version} from './version';
+import {compatibleVersion,version} from './version';
 import type {RuntimeCaller} from './desktop-runtime';
 import type {Participant} from './participants';
 
@@ -15,12 +15,12 @@ export function advertiseDesktop(stateDir:string,caller:RuntimeCaller,runtimeSta
 }
 export async function desktopPresent(stateDir:string,p:Participant|{provider:string;sessionId:string;pid:number;procStart:string;cwd:string}){
  try{const r=ownedJson(join(stateDir,'desktop-presence',p.provider+'-'+p.sessionId+'.json'),16384) as Record<string,unknown>,project='project' in p?p.project.directory:p.cwd;
- return r.provider===p.provider&&r.sessionId===p.sessionId&&r.pid===p.pid&&r.procStart===p.procStart&&r.project===project&&r.version===version&&typeof r.runtimePid==='number'&&typeof r.runtimeStart==='string'&&await processStart(r.runtimePid)===r.runtimeStart;
+ return r.provider===p.provider&&r.sessionId===p.sessionId&&r.pid===p.pid&&r.procStart===p.procStart&&r.project===project&&compatibleVersion(r.version)&&typeof r.runtimePid==='number'&&typeof r.runtimeStart==='string'&&await processStart(r.runtimePid)===r.runtimeStart;
  }catch{return false;}
 }
-// The bridge version a live chat advertised, when it is another one than this process runs: only new chats load an update.
+// The bridge version a live chat advertised, when this process cannot work with it (another release line).
 export function advertisedOtherVersion(stateDir:string,p:{provider:string;sessionId:string;pid:number;procStart:string}){
  try{const r=ownedJson(join(stateDir,'desktop-presence',p.provider+'-'+p.sessionId+'.json'),16384) as Record<string,unknown>;
- return r.provider===p.provider&&r.sessionId===p.sessionId&&r.pid===p.pid&&r.procStart===p.procStart&&typeof r.version==='string'&&r.version!==version?r.version:null;
+ return r.provider===p.provider&&r.sessionId===p.sessionId&&r.pid===p.pid&&r.procStart===p.procStart&&typeof r.version==='string'&&!compatibleVersion(r.version)?r.version:null;
  }catch{return null;}
 }
