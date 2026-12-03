@@ -15297,6 +15297,7 @@ function DesktopCollaboration({ api, onError, initialRun = "", pickChat = false 
 				onNotice: setNotice,
 				onDetails: () => setSelected(r.id)
 			}, r.id)),
+			state.pluginUpdate && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PluginUpdate, { update: state.pluginUpdate }),
 			(!compact || !showComposer && (!ownerBusy || inline)) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "flex items-center justify-between gap-4 compact:justify-end compact:gap-1",
 				children: [
@@ -15447,6 +15448,27 @@ var cancelRun = (api, run) => api("desktop/control", {
 });
 var scopeRules = () => l("Covers every phase until you revoke it. Push, PRs, merges, deploys and paid API calls only if you write them here.", "Cubre todas las fases hasta que lo revoques. Push, PR, merges, despliegues y APIs de pago solo si los escribes aquí.");
 var editSummary = (scope) => scope === defaultScope() ? l("Local edits and commits only; no push, pull requests or merges.", "Solo ediciones y commits locales; sin push, PR ni merges.") : void 0;
+function PluginUpdate({ update }) {
+	const behind = providerName(update.behind), ahead = providerName(update.behind === "codex" ? "claude" : "codex");
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		role: "status",
+		className: "reveal space-y-2 rounded-xl border bg-card p-4 text-sm shadow-sm compact:space-y-1 compact:p-3",
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "font-medium",
+				children: l(`${behind} has an older version of the bridge (${update.installed[update.behind]}; ${ahead} has ${update.installed[update.behind === "codex" ? "claude" : "codex"]})`, `${behind} tiene una versión anterior del bridge (${update.installed[update.behind]}; ${ahead} tiene la ${update.installed[update.behind === "codex" ? "claude" : "codex"]})`)
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "text-muted-foreground compact:text-xs",
+				children: update.blocking ? l(`The two can't work together until you update it. Run this in a terminal, then open a new ${behind} chat:`, `No pueden trabajar juntos hasta que lo actualices. Ejecuta esto en un terminal y abre un chat nuevo de ${behind}:`) : l(`They still work together. To update it, run this in a terminal, then open a new ${behind} chat:`, `Siguen funcionando juntos. Para actualizarlo, ejecuta esto en un terminal y abre un chat nuevo de ${behind}:`)
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", {
+				className: "block select-all overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-nowrap",
+				children: update.command
+			})
+		]
+	});
+}
 function Scope({ value, summary, onChange, editing, setEditing, rules }) {
 	const link = (label, next) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 		type: "button",

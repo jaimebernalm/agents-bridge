@@ -46,7 +46,7 @@ When the objective or edit scope is too long for a question, `propose_collaborat
 
 **You set it up yourself:**
 
-1. `list_chats`, then `get_status` to see whether a suitable collaboration is already open. Pick the other chat by its exact ID; `title` is what the person sees for it in that app, and titles repeat, so ask only when several chats still fit.
+1. `list_chats`, then `get_status` to see whether a suitable collaboration is already open. Pick the other chat by its exact ID; `title` is what the person sees for it in that app, and titles repeat, so ask only when several chats still fit. If a chat there carries `pluginUpdate`, one app has an older plugin installed: offer the person to update it and run the command it gives only after their yes.
 2. `check_ready` with that ID. `readyForCheck` is a prerequisite, not proof the other chat will answer. When the person must approve, the panel shows it; never change reception or permission settings yourself.
 3. `prepare_collaboration` with the objective, constraints, references, earlier analyses, an orientation and limits. The panel opens when the person must approve.
 4. `start_collaboration` once the person has approved, when approval was needed. Then check that the other chat answers a short message before deep work.

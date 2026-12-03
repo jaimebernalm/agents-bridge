@@ -75,6 +75,8 @@ claude plugin install agents-bridge@jaimebernalm
 
 Then open a **new** Code chat in Claude Desktop, or start `claude` in a terminal. The plugin is shared by both.
 
+Optional, so Claude keeps the plugin up to date by itself: run `claude` in a terminal, type `/plugin`, open **Marketplaces**, choose `jaimebernalm` and turn on auto-update. Claude leaves it off for marketplaces that aren't its own.
+
 **3. Check that they see each other**
 
 Open the same project folder in both apps and ask either chat:
@@ -180,6 +182,8 @@ claude plugin marketplace update jaimebernalm && claude plugin update agents-bri
 ```
 
 Then open new chats in both apps. If Codex asks again, re-trust the hooks. Your collaboration history and saved authorizations are kept.
+
+The two apps update the plugin separately. When one has an older version installed than the other, the panel and `list_chats` say which one and show the command to update it. Different patch versions of one release (1.0.4 and 1.0.6) still work together.
 
 ## Known limits
 

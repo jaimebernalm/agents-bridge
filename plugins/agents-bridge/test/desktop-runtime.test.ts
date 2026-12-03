@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {randomUUID} from 'node:crypto';
 import {join,resolve} from 'node:path';
-import {rmSync} from 'node:fs';
+import {rmSync,mkdirSync,writeFileSync} from 'node:fs';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
@@ -16,7 +16,11 @@ test('Claude MCP initiates and sends through Codex reception; Codex reads and re
  const runtime=registerDesktopTools(server,{configDir:f.config,stateDir:f.state,ipcPath:f.desktop.path,codexHome:f.root,pluginRoot:root,authenticate:async()=>({provider:'claude',sessionId:p.sessionId,pid:p.pid,procStart:p.procStart,project:p.project.directory,binding:{method:'fixture_only',generation:'fixture',surface:'claude-desktop',evidence:['fixture_only']}})});
  const [a,b]=InMemoryTransport.createLinkedPair();await Promise.all([server.connect(a),client.connect(b)]);
  const call=async(name:string,args:Record<string,unknown>)=>{const r=await client.callTool({name:toolNames[name as Operation],arguments:args});if(r.isError)throw new Error(JSON.stringify(r.content));return JSON.parse((r.content as {text:string}[])[0]!.text);};
- try{await call('discover',{});await f.call(codex,'list_chats',{});
+ try{
+  // Codex has the older plugin installed: both apps' list_chats say so on the Codex chats, and only there.
+  mkdirSync(join(f.config,'plugins'),{recursive:true});writeFileSync(join(f.config,'plugins','installed_plugins.json'),JSON.stringify({plugins:{'agents-bridge@fixture':[{version:'1.0.5'}]}}),{mode:0o600});mkdirSync(join(f.root,'plugins','cache','fixture','agents-bridge','1.0.3'),{recursive:true});
+  for(const listed of [await call('discover',{}),(await f.call(codex,'list_chats',{})).data] as {provider:string;pluginUpdate?:string}[][]){
+   expect(listed.find(x=>x.provider==='codex')!.pluginUpdate).toContain('codex plugin marketplace upgrade fixture && codex plugin add agents-bridge@fixture');expect(listed.find(x=>x.provider==='claude')!.pluginUpdate).toBeUndefined();}
   const run=await call('prepare',{requestId:randomUUID(),peerId:f.desktop.threadId,context:{objective:'reverse host smoke'},limits:{maxMessages:8,maxSeconds:300},openPanel:false});expect(run.initiator.provider).toBe('claude');await call('start',{runId:run.id,supervised:true});
   const id=randomUUID();const sent=await call('send',{runId:run.id,messageId:id,text:'CLAUDE_TO_CODEX_42'});expect(['socket-written','started','steered','delivered','consumed']).toContain(sent.status);await until(()=>f.desktop.submissions.length===1);expect(JSON.stringify(f.desktop.submissions[0])).toContain('CLAUDE_TO_CODEX_42');expect(JSON.stringify(f.desktop.submissions[0])).not.toContain('capability');expect(JSON.stringify(f.desktop.submissions[0])).toContain('core_admitted');
   const status=await f.call(codex,'get_status',{runId:run.id});expect(status.error).toBeFalsy();expect(status.data.messagesUsed).toBe(1);expect(status.data.messages[0].src.provider).toBe('claude');
@@ -172,6 +176,9 @@ test('a panel start waits for a busy peer, can stop waiting, and starts with its
   const session=await fetch(origin+'/api/v1/session',{method:'POST',headers:{Origin:origin},body:JSON.stringify({token})}),{csrf}=await session.json() as {csrf:string},cookie=session.headers.get('set-cookie')!.split(';')[0]!;
   const post=async(path:string,body:unknown)=>{const r=await fetch(origin+'/api/v1/desktop/'+path,{method:'POST',headers:{Origin:origin,Cookie:cookie,'X-CSRF-Token':csrf},body:JSON.stringify(body)});return {status:r.status,data:await r.json() as any}};
   const state=async()=>(await (await fetch(origin+'/api/v1/desktop/state',{headers:{Origin:origin,Cookie:cookie}})).json()) as any;
+  // The panel says which app has the older plugin installed; nothing when they match.
+  expect((await state()).pluginUpdate).toBeNull();mkdirSync(join(f.config,'plugins'),{recursive:true});writeFileSync(join(f.config,'plugins','installed_plugins.json'),JSON.stringify({plugins:{'agents-bridge@fixture':[{version:'1.0.3'}]}}),{mode:0o600});mkdirSync(join(f.root,'plugins','cache','fixture','agents-bridge','1.1.0'),{recursive:true});
+  expect((await state()).pluginUpdate).toMatchObject({behind:'claude',installed:{codex:'1.1.0',claude:'1.0.3'},blocking:true,command:'claude plugin marketplace update fixture && claude plugin update agents-bridge@fixture'});rmSync(join(f.root,'plugins'),{recursive:true});
   const run=await call('prepare',{requestId:randomUUID(),peerId:f.desktop.threadId,context:{objective:'Wait for the peer'},limits:{maxMessages:8,maxSeconds:300},openPanel:false});
   expect((await post('consent',{runId:run.id,expectedRevision:0,coversLaterContexts:true})).status).toBe(200);
   // While the peer is answering something else, start waits instead of interrupting it.

@@ -6637,7 +6637,7 @@ function serializeFrame(frame) {
 // package.json
 var package_default = {
   name: "agents-bridge",
-  version: "1.0.5",
+  version: "1.0.6",
   private: true,
   type: "module",
   scripts: {
@@ -6667,7 +6667,8 @@ var package_default = {
 // src/version.ts
 var version2 = package_default.version;
 var releaseLine = (value) => /^(\d+\.\d+)\.\d+/.exec(value)?.[1] ?? null;
-var compatibleVersion = (other) => typeof other === "string" && releaseLine(other) !== null && releaseLine(other) === releaseLine(version2);
+var compatibleVersions = (a, b) => typeof a === "string" && typeof b === "string" && releaseLine(a) !== null && releaseLine(a) === releaseLine(b);
+var compatibleVersion = (other) => compatibleVersions(other, version2);
 
 // src/desktop.ts
 import net2 from "net";

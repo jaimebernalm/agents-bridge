@@ -147,7 +147,8 @@ export function desktopPanelRoutes(
         }
         // Older runtimes have no proposals; the panel then simply shows none.
         const proposals = await adapter.invoke('proposals', {}, actorId).catch(() => []),
-          startQueue = await adapter.invoke('start_queue', {}, actorId).catch(() => ({ waiting: {}, ended: {} }));
+          startQueue = await adapter.invoke('start_queue', {}, actorId).catch(() => ({ waiting: {}, ended: {} })),
+          pluginUpdate = await adapter.invoke('plugin_update', {}, actorId).catch(() => null);
         return {
           principal: adapter.principal,
           project: adapter.project,
@@ -155,6 +156,7 @@ export function desktopPanelRoutes(
           participants,
           proposals,
           startQueue,
+          pluginUpdate,
           tickets: tickets.list(adapter.project),
           grants: tickets.grants(adapter.project),
           bindingErrors

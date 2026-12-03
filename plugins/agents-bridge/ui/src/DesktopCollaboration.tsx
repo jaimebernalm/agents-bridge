@@ -124,6 +124,12 @@ type State = {
   participants: Peer[];
   proposals?: Proposal[];
   startQueue?: { waiting: Record<string, number>; ended: Record<string, string> };
+  pluginUpdate?: {
+    behind: 'codex' | 'claude';
+    installed: { codex: string; claude: string };
+    blocking: boolean;
+    command: string;
+  } | null;
   tickets: Ticket[];
   grants: { id: string; targetProvider: string; adapter: string; revokedAt: number | null; expiresAt: number | null }[];
   bindingErrors?: Record<string, string>;
@@ -313,6 +319,7 @@ export function DesktopCollaboration({
           onDetails={() => setSelected(r.id)}
         />
       ))}
+      {state.pluginUpdate && <PluginUpdate update={state.pluginUpdate} />}
       {/* The window title already names the page; the small window keeps only the New button. */}
       {(!compact || (!showComposer && (!ownerBusy || inline))) && (
         <div className="flex items-center justify-between gap-4 compact:justify-end compact:gap-1">
@@ -525,6 +532,39 @@ const editSummary = (scope: string) =>
 
 // What the peer may do reads as the text that grants it; the rules for writing it show while editing.
 // A summary may stand in for the default text, which it restates; any other text shows as written.
+// The two apps update the plugin separately; when one is behind, say which and how to update it.
+function PluginUpdate({ update }: { update: NonNullable<State['pluginUpdate']> }) {
+  const behind = providerName(update.behind),
+    ahead = providerName(update.behind === 'codex' ? 'claude' : 'codex');
+  return (
+    <div
+      role="status"
+      className="reveal space-y-2 rounded-xl border bg-card p-4 text-sm shadow-sm compact:space-y-1 compact:p-3"
+    >
+      <p className="font-medium">
+        {l(
+          `${behind} has an older version of the bridge (${update.installed[update.behind]}; ${ahead} has ${update.installed[update.behind === 'codex' ? 'claude' : 'codex']})`,
+          `${behind} tiene una versión anterior del bridge (${update.installed[update.behind]}; ${ahead} tiene la ${update.installed[update.behind === 'codex' ? 'claude' : 'codex']})`
+        )}
+      </p>
+      <p className="text-muted-foreground compact:text-xs">
+        {update.blocking
+          ? l(
+              `The two can't work together until you update it. Run this in a terminal, then open a new ${behind} chat:`,
+              `No pueden trabajar juntos hasta que lo actualices. Ejecuta esto en un terminal y abre un chat nuevo de ${behind}:`
+            )
+          : l(
+              `They still work together. To update it, run this in a terminal, then open a new ${behind} chat:`,
+              `Siguen funcionando juntos. Para actualizarlo, ejecuta esto en un terminal y abre un chat nuevo de ${behind}:`
+            )}
+      </p>
+      <code className="block select-all overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-nowrap">
+        {update.command}
+      </code>
+    </div>
+  );
+}
+
 function Scope({
   value,
   summary,

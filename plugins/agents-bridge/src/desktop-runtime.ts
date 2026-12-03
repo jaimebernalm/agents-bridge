@@ -32,6 +32,7 @@ import { startPanel } from './panel';
 import { CreationTickets, ticketInputSchema } from './creation-tickets';
 import { version } from './version';
 import { advertiseDesktop, advertisedOtherVersion, desktopPresent } from './desktop-presence';
+import { pluginUpdate } from './installed-versions';
 import { DesktopCreation } from './desktop-creation';
 import { DesktopImplementation, desktopCheckSchema, type ExactReview } from './desktop-implementation';
 import { desktopCoordinationSchema, desktopPhaseSchema } from './desktop-coordination';
@@ -215,7 +216,8 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
     return c;
   };
   const peers = async () => {
-    const list = await discoverParticipants(options.configDir, options.stateDir);
+    const list = await discoverParticipants(options.configDir, options.stateDir),
+      update = pluginUpdate(options.configDir, options.codexHome);
     return Promise.all(
       list.map(async p => {
         let supported = false;
@@ -240,7 +242,9 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
           ...(!supported && p.provider === 'claude'
             ? { bridgeVersion: advertisedOtherVersion(options.stateDir, p) }
             : {}),
-          newChatAdapter: p.provider === 'claude' ? 'manual_or_assisted_ui' : 'native_tool_relay_or_manual'
+          newChatAdapter: p.provider === 'claude' ? 'manual_or_assisted_ui' : 'native_tool_relay_or_manual',
+          // On the chats of the app whose installed plugin is behind the other app's: what to tell the person.
+          ...(update?.behind === p.provider ? { pluginUpdate: update.message } : {})
         };
       })
     );
@@ -486,6 +490,11 @@ export function registerDesktopTools(server: McpServer, options: DesktopRuntimeO
     'List the Claude and Codex chats open on this computer that can join a collaboration, with their exact IDs, folders, where each runs (surfaceLabel: Claude Desktop, Claude CLI or Codex Desktop) and whether each is busy. Pick the other chat by its ID: names repeat. Read-only.',
     async () => peers()
   );
+  // For the panel only: which app has the older plugin installed, if they differ.
+  operations.set('plugin_update', {
+    schema: z.object({}).strict(),
+    run: () => pluginUpdate(options.configDir, options.codexHome)
+  });
   register(
     'preflight',
     { peerId: uuid },
